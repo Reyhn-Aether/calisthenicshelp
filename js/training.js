@@ -41,7 +41,6 @@ export const RATINGS = ['easy', 'right', 'hard']
 const LOCS = ['home', 'gym']
 const KINDS = ['training', 'placement']
 
-const clone = (value) => JSON.parse(JSON.stringify(value))
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const str = (value) => (typeof value === 'string' && value ? value : null)
@@ -84,7 +83,7 @@ function sanitizeEquipment(raw) {
 }
 
 function sanitizePlan(raw, fallback) {
-  if (!isObject(raw)) return clone(fallback)
+  if (!isObject(raw)) return sanitizePlan(fallback, fallback)
   const days = []
   const seen = new Set()
   for (const day of Array.isArray(raw.days) ? raw.days : []) {
@@ -295,7 +294,7 @@ export function fromV1(rootRaw, today) {
  */
 export function fromV2(rootRaw, today) {
   const section = sanitize(rootRaw?.[KEY], today)
-  if (!section.plans.gym.days.length) section.plans.gym = clone(DEFAULT_GYM_PLAN)
+  if (!section.plans.gym.days.length) section.plans.gym = sanitizePlan(DEFAULT_GYM_PLAN, DEFAULT_GYM_PLAN)
   if (section.plans.home.perWeek === V2_HOME_PER_WEEK) section.plans.home.perWeek = DEFAULT_HOME_PLAN.perWeek
   return section
 }

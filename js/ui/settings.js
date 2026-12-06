@@ -1,6 +1,9 @@
-// More: equipment, the rotation editor, units, backup and reset.
+// More: equipment and the rotation editor for each location (Home | Gym),
+// the weekly load, units, backup and reset.
 
-import { HOME_EQUIPMENT } from '../data/equipment.js'
+import { GYM_EQUIPMENT, GYM_GROUPS, HOME_EQUIPMENT } from '../data/equipment.js'
+import { GYM_LINES, GYM_LINE_BY_ID } from '../data/gym-lines.js'
+import { LIFT_BY_ID } from '../data/lifts.js'
 import { LINES } from '../data/lines.js'
 import { LINE_BY_ID } from '../plan.js'
 import { SKILL_BY_ID } from '../tree.js'
@@ -8,59 +11,115 @@ import { newId, importState, resetAll, setEquipment, setPlan } from '../state.js
 import { loadBackup, preMigrationCopies } from '../storage.js'
 import { buildExport, parseImport } from '../transfer.js'
 import { button, el } from './dom.js'
+import { loadCard } from './load.js'
 
-const LOC = 'home'
+const LOCS = [['home', 'Home'], ['gym', 'Gym']]
 
-function equipmentCard(ctx) {
-  const owned = ctx.training.equipment[LOC] ?? {}
-  return el('section', { className: 'card', children: [
-    el('h2', { text: 'Home equipment' }),
-    el('p', { className: 'muted', text: 'Exercises that need something you don’t own stay hidden.' }),
-    el('ul', { className: 'toggles', children: HOME_EQUIPMENT.map((item) => {
-      const on = owned[item.id] === true
-      return el('li', { children: [button(item.name, 'equip', {
-        className: 'toggle' + (on ? ' toggle--on' : ''),
-        data: { id: item.id },
-        attrs: { role: 'switch', 'aria-checked': String(on) },
-      })] })
-    }) }),
-    el('p', { className: 'muted', text: 'Gym equipment toggles arrive with the gym screens in the next update.' }),
+/** Per-location editor content: lines, their items' names, defaults for new slots. */
+const EDITOR = {
+  home: {
+    lines: LINES,
+    lineById: LINE_BY_ID,
+    items: (line) => line?.skills ?? [],
+    name: (id) => SKILL_BY_ID.get(id)?.name ?? id,
+    newDaySlot: 'pull-horizontal',
+    newSlot: 'mobility',
+  },
+  gym: {
+    lines: GYM_LINES,
+    lineById: GYM_LINE_BY_ID,
+    items: (line) => line?.lifts ?? [],
+    name: (id) => LIFT_BY_ID.get(id)?.name ?? id,
+    newDaySlot: 'g-squat',
+    newSlot: 'g-core-antirot',
+  },
+}
+
+const itemId = (item) => (typeof item === 'string' ? item : item.id)
+const locOf = (view) => (view.moreLoc === 'gym' ? 'gym' : 'home')
+
+function locSwitch(loc) {
+  return el('div', { className: 'seg', attrs: { role: 'tablist', 'aria-label': 'Settings for' }, children:
+    LOCS.map(([id, name]) => button(name, 'more-loc', {
+      className: 'seg__btn' + (id === loc ? ' seg__btn--on' : ''),
+      data: { loc: id },
+      attrs: { role: 'tab', 'aria-selected': String(id === loc) },
+    })),
+  })
+}
+
+function toggleList(items, owned) {
+  return el('ul', { className: 'toggles', children: items.map((item) => {
+    const on = owned[item.id] === true
+    return el('li', { children: [button(item.name, 'equip', {
+      className: 'toggle' + (on ? ' toggle--on' : ''),
+      data: { id: item.id },
+      attrs: { role: 'switch', 'aria-checked': String(on) },
+    })] })
+  }) })
+}
+
+function equipmentCard(ctx, loc) {
+  const owned = ctx.training.equipment[loc] ?? {}
+  if (loc === 'home') {
+    return el('section', { className: 'card', attrs: { id: 'equipment' }, children: [
+      el('h2', { text: 'Home equipment' }),
+      el('p', { className: 'muted', text: 'Exercises that need something you don’t own stay hidden.' }),
+      toggleList(HOME_EQUIPMENT, owned),
+    ] })
+  }
+  return el('section', { className: 'card', attrs: { id: 'equipment' }, children: [
+    el('h2', { text: 'Gym equipment' }),
+    el('p', { className: 'muted', text: 'Mark what your gym actually has. Lifts that need anything else stay out of your gym days, and lines move from machines to dumbbells to barbells as each is unlocked.' }),
+    ...GYM_GROUPS.map((group) => el('div', { children: [
+      el('h3', { text: group.name }),
+      toggleList(GYM_EQUIPMENT.filter((e) => e.group === group.id), owned),
+    ] })),
   ] })
 }
 
-function lineSelect(slot, dayId, index) {
+function lineSelect(editor, slot, dayId, index) {
   return el('select', {
     className: 'select',
     attrs: { 'data-change': 'slot-line', 'data-day': dayId, 'data-slot': index, 'aria-label': `Slot ${index + 1} line` },
     children: [
-      ...(LINE_BY_ID.has(slot.line) ? [] : [el('option', { text: 'Unknown line', attrs: { value: slot.line, selected: true } })]),
-      ...LINES.map((line) => el('option', { text: line.name, attrs: { value: line.id, selected: line.id === slot.line } })),
+      ...(editor.lineById.has(slot.line) ? [] : [el('option', { text: 'Unknown line', attrs: { value: slot.line, selected: true } })]),
+      ...editor.lines.map((line) => el('option', { text: line.name, attrs: { value: line.id, selected: line.id === slot.line } })),
     ],
   })
 }
 
-function pinSelect(slot, dayId, index) {
-  const line = LINE_BY_ID.get(slot.line)
-  const ids = (line?.skills ?? []).map((item) => (typeof item === 'string' ? item : item.id))
+function pinSelect(editor, slot, dayId, index) {
+  const ids = editor.items(editor.lineById.get(slot.line)).map(itemId)
   return el('select', {
     className: 'select select--small',
     attrs: { 'data-change': 'slot-pin', 'data-day': dayId, 'data-slot': index, 'aria-label': `Slot ${index + 1} exercise` },
     children: [
       el('option', { text: 'Auto (progression)', attrs: { value: '', selected: !slot.pin } }),
-      ...ids.map((id) => el('option', { text: `Always: ${pinName(id)}`, attrs: { value: id, selected: slot.pin === id } })),
+      ...ids.map((id) => el('option', { text: `Always: ${editor.name(id)}`, attrs: { value: id, selected: slot.pin === id } })),
     ],
   })
 }
 
-function pinName(id) {
-  return SKILL_BY_ID.get(id)?.name ?? id
+function swapToggle(editor, slot, dayId, index) {
+  if (!slot.alt) return null
+  const a = editor.lineById.get(slot.line)?.name ?? slot.line
+  const b = editor.lineById.get(slot.alt)?.name ?? slot.alt
+  return button(slot.swapped ? `Using ${b} (tap for ${a})` : `Using ${a} (tap for ${b})`, 'swap-slot', {
+    className: 'toggle toggle--on toggle--swap',
+    data: { day: dayId, slot: index },
+    attrs: { role: 'switch', 'aria-checked': String(Boolean(slot.swapped)), 'aria-label': `Swap ${a} for ${b}` },
+  })
 }
 
-function rotationCard(ctx) {
-  const plan = ctx.training.plans[LOC]
-  return el('section', { className: 'card', children: [
-    el('h2', { text: 'Home rotation' }),
-    el('p', { className: 'muted', text: 'Days run in order, whatever the weekday. Each slot trains the next step of a progression line.' }),
+function rotationCard(ctx, loc) {
+  const plan = ctx.training.plans[loc]
+  const editor = EDITOR[loc]
+  return el('section', { className: 'card', attrs: { id: 'rotation' }, children: [
+    el('h2', { text: loc === 'gym' ? 'Gym rotation' : 'Home rotation' }),
+    el('p', { className: 'muted', text: loc === 'gym'
+      ? 'Days run in order (A, B, C…), whatever the weekday. Each slot trains the next lift in its line.'
+      : 'Days run in order, whatever the weekday. Each slot trains the next step of a progression line.' }),
     el('div', { className: 'stepper', children: [
       el('span', { className: 'stepper__label', text: 'Sessions per week' }),
       button('−', 'per-week', { className: 'btn btn--icon', data: { delta: -1 }, attrs: { 'aria-label': 'Fewer sessions' }, disabled: plan.perWeek <= 0 }),
@@ -75,9 +134,10 @@ function rotationCard(ctx) {
         button('✕', 'day-remove', { className: 'btn btn--icon', data: { day: day.id }, attrs: { 'aria-label': `Remove ${day.name}` } }),
       ] }),
       el('ol', { className: 'slotedit', children: day.slots.map((slot, i) => el('li', { children: [
-        lineSelect(slot, day.id, i),
-        pinSelect(slot, day.id, i),
+        lineSelect(editor, slot, day.id, i),
+        pinSelect(editor, slot, day.id, i),
         button('✕', 'slot-remove', { className: 'btn btn--icon', data: { day: day.id, slot: i }, attrs: { 'aria-label': `Remove slot ${i + 1}` } }),
+        swapToggle(editor, slot, day.id, i),
       ] })) }),
       button('Add slot', 'slot-add', { className: 'btn btn--quiet', data: { day: day.id } }),
     ] })) }),
@@ -89,7 +149,7 @@ function unitsCard(ctx) {
   const units = ctx.state.settings.units
   return el('section', { className: 'card', children: [
     el('h2', { text: 'Weight units' }),
-    el('p', { className: 'muted', text: 'Used for gym lifts and body weight.' }),
+    el('p', { className: 'muted', text: 'Used for gym lifts and body weight. Past entries keep the unit they were logged in and are converted for display.' }),
     el('div', { className: 'seg', children: ['lb', 'kg'].map((u) => button(u, 'units', {
       className: 'seg__btn' + (u === units ? ' seg__btn--on' : ''),
       data: { units: u },
@@ -100,7 +160,8 @@ function unitsCard(ctx) {
 
 function backupCard(view) {
   const pending = view.importPending
-  return el('section', { className: 'card', children: [
+  const copies = preMigrationCopies()
+  return el('section', { className: 'card', attrs: { id: 'backup' }, children: [
     el('h2', { text: 'Backup' }),
     el('p', { className: 'muted', text: 'Your data lives only on this phone. Export a file now and then, and to move to a new phone.' }),
     button('Export backup file', 'export', { className: 'btn btn--block' }),
@@ -116,9 +177,10 @@ function backupCard(view) {
       ] }),
     ] }) : null,
     loadBackup() ? button('Undo last import', 'import-undo', { className: 'btn btn--quiet btn--block' }) : null,
-    ...preMigrationCopies().map((copy) => el('div', { className: 'premig', children: [
-      el('p', { className: 'muted', text: `Your data from before the upgrade from version ${copy.version} is kept untouched on this phone.` }),
-      button(`Download version ${copy.version} data`, 'download-original', { className: 'btn btn--quiet btn--block', data: { version: copy.version } }),
+    copies.length ? el('h3', { text: 'Data from before upgrades' }) : null,
+    ...copies.map((copy) => el('div', { className: 'premig', children: [
+      el('p', { className: 'muted', text: `Your data as it was before the upgrade from format ${copy.version} is kept untouched on this phone. The app never deletes it.` }),
+      button(`Download format ${copy.version} original`, 'download-original', { className: 'btn btn--block', data: { version: copy.version } }),
     ] })),
   ] })
 }
@@ -126,23 +188,31 @@ function backupCard(view) {
 function dangerCard() {
   return el('section', { className: 'card', children: [
     el('h2', { text: 'Reset' }),
-    el('p', { className: 'muted', text: 'Deletes your log, rotation and equipment on this phone. Export first if in doubt.' }),
+    el('p', { className: 'muted', text: 'Deletes your log, rotations, equipment and body weight on this phone. Export first if in doubt.' }),
     button('Reset all data', 'reset', { className: 'btn btn--danger btn--block' }),
   ] })
 }
 
 export function render(ctx, view) {
+  const loc = locOf(view)
   return el('div', { className: 'view', children: [
-    equipmentCard(ctx), rotationCard(ctx), unitsCard(ctx), backupCard(view), dangerCard(),
-    el('p', { className: 'footnote', text: `Data stays on this device. Nothing is sent anywhere.` }),
+    locSwitch(loc),
+    equipmentCard(ctx, loc),
+    rotationCard(ctx, loc),
+    loadCard(ctx),
+    unitsCard(ctx),
+    backupCard(view),
+    dangerCard(),
+    el('p', { className: 'footnote', text: 'Data stays on this device. Nothing is sent anywhere.' }),
   ] })
 }
 
 // ---------------------------------------------------------------- editing ----
 
-function editPlan(ctx, update) {
-  const plan = ctx().training.plans[LOC]
-  setPlan(LOC, update(structuredClone(plan)))
+function editPlan({ ctx, view }, update) {
+  const loc = locOf(view())
+  const plan = ctx().training.plans[loc]
+  setPlan(loc, update(structuredClone(plan)))
 }
 
 function findDay(plan, id) {
@@ -159,23 +229,33 @@ function download(filename, text) {
 }
 
 export const actions = {
-  equip(target, { ctx }) {
+  'more-loc'(target, { view, setView }) {
+    const patch = { tab: 'more', sheet: null }
+    if (target.dataset.loc) patch.moreLoc = target.dataset.loc
+    setView(patch)
+    const anchor = target.dataset.anchor
+    if (anchor) document.getElementById(anchor)?.scrollIntoView({ block: 'start' })
+    else if (view().tab !== 'more') window.scrollTo(0, 0)
+  },
+  equip(target, api) {
+    const loc = locOf(api.view())
     const id = target.dataset.id
-    setEquipment(LOC, id, ctx().training.equipment[LOC]?.[id] !== true)
+    setEquipment(loc, id, api.ctx().training.equipment[loc]?.[id] !== true)
   },
-  'per-week'(target, { ctx }) {
-    editPlan(ctx, (plan) => ({ ...plan, perWeek: Math.min(14, Math.max(0, plan.perWeek + Number(target.dataset.delta))) }))
+  'per-week'(target, api) {
+    editPlan(api, (plan) => ({ ...plan, perWeek: Math.min(14, Math.max(0, plan.perWeek + Number(target.dataset.delta))) }))
   },
-  'day-add'(target, { ctx }) {
-    editPlan(ctx, (plan) => ({ ...plan, days: [...plan.days, { id: newId('d'), name: `Day ${plan.days.length + 1}`, slots: [{ line: 'pull-horizontal', pin: null }] }] }))
+  'day-add'(target, api) {
+    const editor = EDITOR[locOf(api.view())]
+    editPlan(api, (plan) => ({ ...plan, days: [...plan.days, { id: newId('d'), name: `Day ${plan.days.length + 1}`, slots: [{ line: editor.newDaySlot, pin: null }] }] }))
   },
-  'day-remove'(target, { ctx }) {
-    const day = findDay(ctx().training.plans[LOC], target.dataset.day)
+  'day-remove'(target, api) {
+    const day = findDay(api.ctx().training.plans[locOf(api.view())], target.dataset.day)
     if (!day || !window.confirm(`Remove “${day.name}” from the rotation? Past sessions stay in your log.`)) return
-    editPlan(ctx, (plan) => ({ ...plan, days: plan.days.filter((d) => d.id !== day.id) }))
+    editPlan(api, (plan) => ({ ...plan, days: plan.days.filter((d) => d.id !== day.id) }))
   },
-  'day-move'(target, { ctx }) {
-    editPlan(ctx, (plan) => {
+  'day-move'(target, api) {
+    editPlan(api, (plan) => {
       const i = plan.days.findIndex((d) => d.id === target.dataset.day)
       const j = i + Number(target.dataset.delta)
       if (i < 0 || j < 0 || j >= plan.days.length) return plan
@@ -184,14 +264,15 @@ export const actions = {
       return { ...plan, days }
     })
   },
-  'slot-add'(target, { ctx }) {
-    editPlan(ctx, (plan) => {
-      findDay(plan, target.dataset.day)?.slots.push({ line: 'mobility', pin: null })
+  'slot-add'(target, api) {
+    const editor = EDITOR[locOf(api.view())]
+    editPlan(api, (plan) => {
+      findDay(plan, target.dataset.day)?.slots.push({ line: editor.newSlot, pin: null })
       return plan
     })
   },
-  'slot-remove'(target, { ctx }) {
-    editPlan(ctx, (plan) => {
+  'slot-remove'(target, api) {
+    editPlan(api, (plan) => {
       findDay(plan, target.dataset.day)?.slots.splice(Number(target.dataset.slot), 1)
       return plan
     })
@@ -225,7 +306,7 @@ export const actions = {
     toast('Import undone')
   },
   reset(target, { setView, toast, today }) {
-    if (!window.confirm('Reset all training data, including your log? This cannot be undone.')) return
+    if (!window.confirm('Reset all data, including your log and body weight? This cannot be undone.')) return
     resetAll(today())
     setView({ tab: 'home' })
     toast('All data reset')
@@ -233,23 +314,29 @@ export const actions = {
 }
 
 export const changes = {
-  'day-name'(target, { ctx }) {
+  'day-name'(target, api) {
     const name = target.value.trim() || 'Day'
-    editPlan(ctx, (plan) => {
+    editPlan(api, (plan) => {
       const day = findDay(plan, target.dataset.day)
       if (day) day.name = name
       return plan
     })
   },
-  'slot-line'(target, { ctx }) {
-    editPlan(ctx, (plan) => {
+  'slot-line'(target, api) {
+    editPlan(api, (plan) => {
       const slot = findDay(plan, target.dataset.day)?.slots[Number(target.dataset.slot)]
-      if (slot) { slot.line = target.value; slot.pin = null }
+      if (slot) {
+        slot.line = target.value
+        slot.pin = null
+        // A new line drops the old swap pairing (it belonged to the old line).
+        delete slot.alt
+        delete slot.swapped
+      }
       return plan
     })
   },
-  'slot-pin'(target, { ctx }) {
-    editPlan(ctx, (plan) => {
+  'slot-pin'(target, api) {
+    editPlan(api, (plan) => {
       const slot = findDay(plan, target.dataset.day)?.slots[Number(target.dataset.slot)]
       if (slot) slot.pin = target.value || null
       return plan
@@ -266,4 +353,3 @@ export const changes = {
     }).catch(() => toast('That file couldn’t be read.'))
   },
 }
-

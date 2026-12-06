@@ -1,13 +1,18 @@
 // Home: the week's goals as progress rings, Home and Gym, swipeable, with
-// what's still to do underneath. Renders from state; no logic of its own
-// beyond presentation — the numbers come from week.js and plan.js.
+// what's still to do underneath, weekly-load warnings, the deload note, body
+// weight and, after an upgrade, the data-migration message. Renders from
+// state; the numbers come from week.js, plan.js, lifting.js and schedule.js.
 
 import { LOCATIONS } from '../data/equipment.js'
 import { resolveDay } from '../plan.js'
 import { resolveGymDay } from '../gym-plan.js'
-import { weekProgress } from '../week.js'
-import { button, el, formatRx, shortDay } from './dom.js'
 import { prescription } from '../progression.js'
+import { dismissMigrationNotice } from '../state.js'
+import { weekProgress } from '../week.js'
+import { card as bodyCard } from './body.js'
+import { button, el, formatLiftRx, formatRx, shortDay } from './dom.js'
+import { deloadBanner, gymInfo, rxFor } from './gym-common.js'
+import { loadWarnings, warningBox } from './load.js'
 
 const RADIUS = 52
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS
@@ -66,7 +71,7 @@ function weekFor(ctx, loc) {
   })
 }
 
-function remainingList(ctx, progress) {
+function remainingList(ctx, progress, loc) {
   if (!progress.remaining.length) {
     return el('p', { className: 'muted', text: progress.total ? 'All done for this week. Nice work.' : 'Nothing planned.' })
   }
@@ -91,15 +96,20 @@ function remainingList(ctx, progress) {
           className: 'todo__list',
           children: group.items.map((item) => {
             const { primary, backoff } = item.resolution
-            const ev = ctx.derived.evals.get(primary.id)
+            const rxText = loc === 'gym'
+              ? formatLiftRx(rxFor(ctx, primary))
+              : formatRx(prescription(primary, ctx.derived.evals.get(primary.id), ctx.derived.fingers)) +
+                (backoff ? ` · then ${backoff.name}` : '')
+            const open = loc === 'gym'
+              ? { 'data-action': 'lift', 'data-lift': primary.id }
+              : { 'data-action': 'skill', 'data-skill': primary.id }
             return el('li', { className: 'todo__item', children: [
               el('button', {
                 className: 'todo__open',
-                attrs: { type: 'button', 'data-action': 'skill', 'data-skill': primary.id },
+                attrs: { type: 'button', ...open },
                 children: [
                   el('span', { className: 'todo__name', text: primary.name }),
-                  el('span', { className: 'todo__rx', text: formatRx(prescription(primary, ev, ctx.derived.fingers)) +
-                    (backoff ? ` · then ${backoff.name}` : '') }),
+                  el('span', { className: 'todo__rx', text: rxText }),
                 ],
               }),
             ] })
@@ -110,11 +120,42 @@ function remainingList(ctx, progress) {
   })
 }
 
+/** The upgrade message: shown until dismissed, so it can't be missed. */
+function migrationCard(ctx) {
+  const notice = ctx.state.settings.migrationNotice
+  if (!notice) return null
+  return el('section', { className: 'card card--notice', attrs: { role: 'status' }, children: [
+    el('h2', { text: 'Your data was upgraded' }),
+    el('p', { text: `This version of the app stores more (gym lifts, body weight), so your saved data was converted from format ${notice.from} to ${notice.to}${notice.day ? ` on ${shortDay(notice.day)}` : ''}. Your log, skills and settings carried over.` }),
+    el('p', { className: 'muted', text: 'An untouched copy of the original is kept on this phone and can be downloaded any time from More → Backup.' }),
+    el('div', { className: 'row', children: [
+      button('Show me', 'more-loc', { className: 'btn', data: { anchor: 'backup' } }),
+      button('Got it', 'dismiss-migration', { className: 'btn btn--primary' }),
+    ] }),
+  ] })
+}
+
+function gymCards(ctx, progress) {
+  if (!gymInfo(ctx).hasEquipment) {
+    return el('section', { className: 'card', children: [
+      el('h2', { text: 'Gym' }),
+      el('p', { className: 'muted', text: 'Mark the equipment your gym has, and days A, B and C fill in with lifts you can do there.' }),
+      button('Choose gym equipment', 'more-loc', { className: 'btn btn--primary btn--block', data: { loc: 'gym', anchor: 'equipment' } }),
+    ] })
+  }
+  return el('section', { className: 'card', children: [
+    el('h2', { text: 'Still to do this week' }),
+    deloadBanner(ctx),
+    remainingList(ctx, progress, 'gym'),
+    button('Go to the gym', 'train-loc', { className: 'btn btn--primary btn--block', data: { loc: 'gym' } }),
+  ] })
+}
+
 export function render(ctx, view) {
   const loc = view.ring
   const progress = weekFor(ctx, loc)
   const plan = ctx.training.plans[loc]
-  const sessionsLine = plan.perWeek
+  const sessionsLine = plan.perWeek && plan.days.length
     ? `${progress.sessionsDone} of ${plan.perWeek} sessions · week of ${shortDay(progress.weekStart)}`
     : `Week of ${shortDay(progress.weekStart)}`
 
@@ -136,29 +177,32 @@ export function render(ctx, view) {
     ],
   })
 
-  if (loc === 'gym') {
-    return el('div', { className: 'view', children: [
-      ringCard,
-      el('section', { className: 'card', children: [
-        el('h2', { text: 'Gym' }),
-        el('p', { className: 'muted', text: 'The gym rotation (days A, B and C) is set up. Gym equipment, logging and lifts arrive with the next update.' }),
-      ] }),
-    ] })
-  }
-
+  const warnings = warningBox(loadWarnings(ctx))
   return el('div', { className: 'view', children: [
+    migrationCard(ctx),
     ringCard,
-    el('section', { className: 'card', children: [
-      el('h2', { text: 'Still to do this week' }),
-      remainingList(ctx, progress),
-      loc === 'home' ? button('Go to training', 'tab', { className: 'btn btn--primary btn--block', data: { tab: 'train' } }) : null,
-    ] }),
+    warnings ? el('section', { className: 'card', children: [el('h2', { text: 'This week’s load' }), warnings] }) : null,
+    loc === 'gym'
+      ? gymCards(ctx, progress)
+      : el('section', { className: 'card', children: [
+        el('h2', { text: 'Still to do this week' }),
+        remainingList(ctx, progress, 'home'),
+        button('Go to training', 'train-loc', { className: 'btn btn--primary btn--block', data: { loc: 'home' } }),
+      ] }),
+    bodyCard(ctx),
   ] })
 }
 
 export const actions = {
   ring(target, { setView }) {
     setView({ ring: target.dataset.loc })
+  },
+  'train-loc'(target, { setView }) {
+    setView({ tab: 'train', trainLoc: target.dataset.loc, sheet: null })
+    window.scrollTo(0, 0)
+  },
+  'dismiss-migration'() {
+    dismissMigrationNotice()
   },
 }
 

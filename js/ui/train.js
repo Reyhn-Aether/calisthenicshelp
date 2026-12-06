@@ -13,6 +13,8 @@ import {
   undoHoldSet,
 } from '../state.js'
 import { button, el, formatDuration, formatEntry, formatRx, formatTarget, shortDay } from './dom.js'
+import * as gym from './gym.js'
+import { startWarningTexts, warningBox } from './load.js'
 
 const LOC = 'home'
 
@@ -63,6 +65,7 @@ function startCard(ctx, view) {
         ? [skillLink(res.primary), el('span', { className: 'plan__rx', text: formatRx(rxFor(ctx, res.primary)) + (res.backoff ? ` · then ${res.backoff.name}` : '') })]
         : [el('span', { text: `Slot ${i + 1}` }), el('span', { className: 'plan__rx', text: slotNote(res, day) ?? '' })],
     })) }),
+    warningBox(startWarningTexts(ctx)),
     button(`Start ${day.name}`, 'start-session', { className: 'btn btn--primary btn--block', data: { day: day.id } }),
     el('label', { className: 'field', children: [
       el('span', { className: 'field__label', text: 'Or pick another day' }),
@@ -111,7 +114,7 @@ function sessionView(ctx, view, session) {
         ] }),
         rx.mode === 'timed' ? el('p', { className: 'ex__target', text: formatTarget(rx) }) : null,
         rx.mode === 'hold' && rx.firstAttempt ? el('p', { className: 'ex__target', text: 'First time: hold as long as form stays clean, up to the goal.' }) : null,
-        active ? null : button(rx.mode === 'timed' ? 'Start timer' : 'Start', 'begin', {
+        ctx.training.activeTimer ? null : button(rx.mode === 'timed' ? 'Start timer' : 'Start', 'begin', {
           className: 'btn btn--primary',
           data: { skill: skill.id, slot: i },
         }),
@@ -229,10 +232,39 @@ function resultForm(active, view, rx) {
 
 // ---------------------------------------------------------------------- view ----
 
+/**
+ * Which half of Train to show: the one the user picked, else the location of
+ * the exercise in progress, else an open gym session (with no open home one),
+ * else home.
+ */
+export function trainLoc(ctx, view) {
+  if (view.trainLoc) return view.trainLoc
+  const active = ctx.training.activeTimer
+  if (active) {
+    const session = ctx.training.sessions.find((s) => s.id === active.sessionId)
+    if (session) return session.loc
+  }
+  if (openSession(ctx.training.sessions, 'gym', ctx.today) && !openSession(ctx.training.sessions, LOC, ctx.today)) return 'gym'
+  return LOC
+}
+
+function locSwitch(loc) {
+  return el('div', { className: 'seg', attrs: { role: 'tablist', 'aria-label': 'Train at' }, children:
+    [['home', 'Home'], ['gym', 'Gym']].map(([id, name]) => button(name, 'train-loc', {
+      className: 'seg__btn' + (id === loc ? ' seg__btn--on' : ''),
+      data: { loc: id },
+      attrs: { role: 'tab', 'aria-selected': String(id === loc) },
+    })),
+  })
+}
+
 export function render(ctx, view) {
+  const loc = trainLoc(ctx, view)
+  if (loc === 'gym') return el('div', { className: 'view', children: [locSwitch(loc), ...gym.render(ctx, view)] })
   const session = openSession(ctx.training.sessions, LOC, ctx.today)
-  if (session) return sessionView(ctx, view, session)
-  return el('div', { className: 'view', children: [startCard(ctx, view)] })
+  const content = session ? sessionView(ctx, view, session) : el('div', { className: 'view', children: [startCard(ctx, view)] })
+  content.prepend(locSwitch(loc))
+  return content
 }
 
 /** Build the entry for the active exercise from the result form. */
@@ -267,7 +299,8 @@ export const actions = {
   'hold-finish'(target, { setView }) { setView({ holdFinish: true }) },
   'cancel-ex'(target, { setView }) {
     if (!window.confirm('Cancel this exercise? Nothing will be logged.')) return
-    setView({ holdFinish: false })
+    // Shared by home and gym: clear both screens' per-exercise view state.
+    setView({ holdFinish: false, repsDraft: null, liftFinish: false, cardioManual: false })
     cancelExercise()
   },
   result(target, { view, setView }) {

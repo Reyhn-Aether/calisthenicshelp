@@ -495,6 +495,87 @@ h3 { margin: 16px 0 6px; font-size: 15px; }
 .filebtn { position: relative; }
 .confirm { margin-top: 10px; padding: 10px; border: 1px solid var(--warn); border-radius: 10px; font-size: 14px; }
 
+
+/* ------------------------------------------------------------ notices --- */
+
+.notice {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 14px;
+}
+.notice p { margin: 0 0 6px; }
+.notice p:last-child { margin-bottom: 0; }
+.notice--warn { border-color: color-mix(in srgb, var(--warn) 60%, var(--line)); background: color-mix(in srgb, var(--warn) 8%, var(--bg-sunken)); }
+.notice--info { border-color: color-mix(in srgb, var(--ring-gym) 60%, var(--line)); background: color-mix(in srgb, var(--ring-gym) 8%, var(--bg-sunken)); }
+.card--notice { border-color: var(--accent); }
+.card--notice p { margin: 0 0 8px; }
+
+.badge--new { border-color: var(--ring-gym); color: var(--ring-gym); white-space: normal; }
+
+/* ----------------------------------------------------------------- gym --- */
+
+.plan__head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.btn--small { min-height: 36px; padding: 0 10px; font-size: 13px; justify-self: start; }
+.cue { margin: 8px 0 0; font-style: italic; color: var(--text-dim); }
+
+.liftgroup + .liftgroup { margin-top: 4px; }
+.liftrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.liftrow__text { display: grid; min-width: 0; }
+.liftrow__text .todo__name, .liftrow__text .todo__rx { overflow-wrap: anywhere; }
+.spark { flex: none; width: 72px; height: 24px; }
+
+.chart { display: block; width: 100%; height: auto; margin: 8px 0 4px; }
+.chart__grid { stroke: var(--line); stroke-width: 1; }
+.chart__line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart__dot { fill: var(--accent); }
+.chart__label { fill: var(--text-faint); font-size: 10px; font-family: inherit; }
+
+/* One weight for the exercise: − [input unit] + */
+.weight { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.weight--bw { margin: 10px 0 0; font-weight: 600; color: var(--text-dim); }
+.weight__field { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.weight__input { flex: 1; min-width: 0; text-align: center; font-size: 20px; font-variant-numeric: tabular-nums; }
+.weight__unit { flex: none; color: var(--text-dim); font-size: 14px; }
+
+.setlist { margin: 10px 0 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
+.setlist li { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); font-size: 13px; font-variant-numeric: tabular-nums; }
+.setlist__done { color: var(--text); border-color: var(--good) !important; }
+.setlist__todo { color: var(--text-faint); }
+
+.rest { margin-top: 10px; padding: 8px; border-radius: 10px; background: var(--bg-sunken); text-align: center; }
+.rest__label { margin: 0; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-faint); }
+.rest .clock { margin: 0; font-size: 44px; }
+.clock--go { color: var(--good); }
+
+.repsel { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; }
+.btn--big { min-width: 64px; min-height: 64px; font-size: 28px; }
+.repsel__value { display: grid; justify-items: center; min-width: 0; }
+.repsel__value strong { font-size: 40px; line-height: 1; font-variant-numeric: tabular-nums; }
+.repsel__value span { font-size: 13px; color: var(--text-dim); text-align: center; }
+
+.interval { margin-top: 10px; padding: 10px; border-radius: 12px; text-align: center; border: 2px solid var(--line); }
+.interval p { margin: 0; }
+.interval--work { border-color: var(--warn); }
+.interval--rest { border-color: var(--good); }
+.interval--done { border-color: var(--accent); }
+.interval__phase { font-size: 18px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; }
+.interval .clock { margin: 4px 0; }
+
+.formcues { margin: 10px 0 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg-sunken); font-size: 14px; }
+.formcues[open] { border-color: var(--ring-gym); }
+.formcues summary { font-weight: 600; cursor: pointer; min-height: 32px; display: flex; align-items: center; }
+.formcues .steps, .formcues .mistakes { font-size: 14px; }
+
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pair .field { min-width: 0; }
+.logrow { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.logrow .btn { flex: none; }
+
+.toggle--swap { grid-column: 1 / -1; font-size: 13px; }
+.toggle--swap::before { content: "⇄ "; }
+
 /* --------------------------------------------------------------- tabbar --- */
 
 .tabbar {

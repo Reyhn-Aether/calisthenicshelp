@@ -1,0 +1,9 @@
+nav http://localhost:8765/index.html
+wait 1500
+eval tools/ui-seed-v2.js
+reload
+wait 1500
+eval tools/ui-walk.js
+reload
+wait 1200
+js ({ notice: !!document.querySelector('.card--notice'), body: document.querySelector('#body .muted')?.textContent, gymEntries: JSON.parse(localStorage.getItem('calisthenicshelp:state')).training.sessions.filter(s=>s.loc==='gym').map(s=>s.entries.length) })

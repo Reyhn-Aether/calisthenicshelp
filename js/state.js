@@ -17,6 +17,12 @@ let state
 let startupError = null
 try {
   state = storage.load()
+  // An upgrade leaves a notice in settings, so the message saying the data
+  // was migrated (and where the original is) stays until it is dismissed,
+  // even if the app is closed straight away.
+  if (storage.loadStatus() === 'migrated') {
+    state = { ...state, settings: { ...state.settings, migrationNotice: migrationNotice(storage.loadedVersion(), storage.SCHEMA_VERSION, dayKey()) } }
+  }
   // Persist first-run seeds and migrations once, so they aren't redone (and
   // re-dated) on every launch. Corrupt data was copied aside by load.
   if (['empty', 'migrated'].includes(storage.loadStatus())) storage.save(state)
@@ -37,6 +43,19 @@ export function startupProblem() {
   if (status === 'too-new' || status === 'migration-failed') return { kind: 'fatal', status, error: storage.loadError() }
   if (status === 'corrupt') return { kind: 'notice', status, error: storage.loadError() }
   return null
+}
+
+/** The settings record behind the "your data was upgraded" message. */
+export function migrationNotice(from, to, day) {
+  return { from, to, day }
+}
+
+/** Hide the upgrade message. */
+export function dismissMigrationNotice() {
+  const settings = { ...state.settings }
+  delete settings.migrationNotice
+  state = { ...state, settings }
+  commit()
 }
 let derivedCache = null
 const listeners = new Set()

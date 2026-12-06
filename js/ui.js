@@ -13,7 +13,9 @@ import { dayKey } from './dates.js'
 import { SKILLS } from './data/skills.js'
 import { ownedAnywhere } from './equipment.js'
 import { getDerived, getState, secondsBetween, setSetting, startupProblem, subscribe } from './state.js'
-import { storageError } from './storage.js'
+import { loadStatus, storageError } from './storage.js'
+import { LIFT_BY_ID } from './data/lifts.js'
+import { intervalPhase } from './lifting.js'
 import { isUnlocked, SKILL_BY_ID } from './tree.js'
 import { levelFromXp, totalXp } from './xp.js'
 import { button, el, formatDuration } from './ui/dom.js'
@@ -22,6 +24,9 @@ import * as train from './ui/train.js'
 import * as treeView from './ui/tree-view.js'
 import * as settings from './ui/settings.js'
 import * as sheet from './ui/sheet.js'
+import * as gym from './ui/gym.js'
+import * as liftSheet from './ui/lift-sheet.js'
+import * as body from './ui/body.js'
 
 const VIEWS = { home, train, tree: treeView, more: settings }
 const TABS = [
@@ -39,6 +44,12 @@ let view = {
   pickDay: null,
   result: { completed: true, pain: false },
   holdFinish: false,
+  trainLoc: null,         // 'home' | 'gym' on Train; null = follow what's in progress
+  moreLoc: 'home',        // 'home' | 'gym' on More
+  pickGymDay: null,
+  repsDraft: null,        // reps for the next gym set, before it is logged
+  liftFinish: false,      // finishing a lift with fewer sets than prescribed
+  cardioManual: false,    // logging a finisher without the interval timer
   importPending: null,
   error: null,            // { title, detail } from a failed action
 }
@@ -77,8 +88,10 @@ function celebrate(change) {
   const before = getDerived()
   const xpBefore = totalXp(before)
   const unlockedBefore = new Set(SKILLS.filter((s) => isUnlocked(s, before.mastered)).map((s) => s.id))
+  const liftUnlocksBefore = new Set(before.gym.unlocks.map((u) => u.lift))
   change()
   const after = getDerived()
+  const graduated = after.gym.unlocks.filter((u) => !liftUnlocksBefore.has(u.lift)).map((u) => LIFT_BY_ID.get(u.lift)?.name)
   const gained = Math.round(totalXp(after) - xpBefore)
   const newlyMastered = [...after.mastered].filter((id) => !before.mastered.has(id))
   const owned = ownedAnywhere(getState().training)
@@ -87,6 +100,7 @@ function celebrate(change) {
   const parts = []
   if (newlyMastered.length) parts.push(`Mastered ${newlyMastered.map((id) => SKILL_BY_ID.get(id)?.name).join(', ')}!`)
   if (newlyUnlocked.length) parts.push(`Unlocked ${newlyUnlocked.map((s) => s.name).join(', ')}`)
+  if (graduated.length) parts.push(`Next lift unlocked after ${graduated.join(', ')}: read its form cues first`)
   if (gained > 0) parts.push(`+${gained} XP`)
   if (parts.length) toast(parts.join(' · '))
 }
@@ -136,7 +150,7 @@ function renderSheet(ctx) {
     if (refs.sheet.open) refs.sheet.close()
     return
   }
-  refs.sheetBody.replaceChildren(sheet.render(ctx, view.sheet))
+  refs.sheetBody.replaceChildren(view.sheet.lift ? liftSheet.render(ctx, view.sheet) : sheet.render(ctx, view.sheet))
   if (!refs.sheet.open) refs.sheet.showModal()
 }
 
@@ -202,10 +216,39 @@ function render() {
   guarded(tickClocks)
 }
 
-/** Update running clocks in place: the one sanctioned non-render DOM write. */
+// Buzz once per rest end / interval phase change, not on every tick or render.
+let lastBuzz = null
+function buzz(key, pattern) {
+  if (key === lastBuzz) return
+  lastBuzz = key
+  // Browsers refuse vibration before the first tap (and log a warning).
+  if (document.visibilityState === 'visible' && navigator.userActivation?.hasBeenActive !== false) navigator.vibrate?.(pattern)
+}
+
+/**
+ * Update running clocks in place: the one sanctioned non-render DOM write.
+ * Stopwatches count up; a rest countdown counts down to a buzz; the interval
+ * timer shows the current round and phase, buzzing at each change.
+ */
 function tickClocks() {
+  const now = Date.now()
   for (const node of document.querySelectorAll('[data-clock]')) {
-    node.textContent = formatDuration(secondsBetween(Number(node.dataset.clock), Date.now()))
+    node.textContent = formatDuration(secondsBetween(Number(node.dataset.clock), now))
+  }
+  for (const node of document.querySelectorAll('[data-rest-until]')) {
+    const until = Number(node.dataset.restUntil)
+    const left = Math.max(0, Math.ceil((until - now) / 1000))
+    node.textContent = left ? formatDuration(left) : 'Go!'
+    node.classList.toggle('clock--go', !left)
+    if (!left) buzz(`rest-${until}`, [250, 120, 250])
+  }
+  for (const node of document.querySelectorAll('[data-interval-start]')) {
+    const start = Number(node.dataset.intervalStart)
+    const rx = { rounds: Number(node.dataset.rounds), workSec: Number(node.dataset.work), restSec: Number(node.dataset.rest) }
+    const phase = intervalPhase(rx, (now - start) / 1000)
+    node.className = `interval interval--${phase.phase}`
+    node.replaceChildren(gym.intervalText(phase))
+    buzz(`interval-${start}-${phase.round}-${phase.phase}`, phase.phase === 'work' ? [400] : [150, 100, 150])
   }
 }
 
@@ -233,9 +276,12 @@ const ACTIONS = {
   ...treeView.actions,
   ...settings.actions,
   ...sheet.actions,
+  ...gym.actions,
+  ...liftSheet.actions,
+  ...body.actions,
 }
 
-const CHANGES = { ...train.changes, ...settings.changes }
+const CHANGES = { ...train.changes, ...settings.changes, ...gym.changes }
 
 function onClick(event) {
   const target = event.target.closest('[data-action]')
@@ -325,6 +371,11 @@ export function init() {
   if (getState().training.activeTimer) view.tab = 'train'
   subscribe(render)
   render()
+  if (loadStatus() === 'migrated') {
+    // The full message (with a link to More → Backup) stays on the Week tab
+    // until dismissed; this makes sure it's seen even from another tab.
+    toast('Your data was upgraded. The original is kept under More → Backup.')
+  }
   if (problem?.status === 'corrupt') {
     toast('Saved data couldn’t be read, so the app started fresh. The unreadable copy is kept on this phone.')
   }

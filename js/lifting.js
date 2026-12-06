@@ -358,3 +358,21 @@ export function restRemaining(timer, now = Date.now()) {
   const elapsed = Math.floor((now - timer.restStartedAt) / 1000)
   return Math.max(0, timer.restSec - elapsed)
 }
+
+/**
+ * Where an interval finisher is, `elapsed` seconds after its start: which
+ * round, work or rest, and seconds left in that phase. The last round has no
+ * rest after it.
+ * @returns {{ phase: 'work' | 'rest' | 'done', round, rounds, left, total }}
+ */
+export function intervalPhase({ rounds, workSec, restSec }, elapsed) {
+  const cycle = workSec + restSec
+  const total = rounds * workSec + (rounds - 1) * restSec
+  const t = Math.max(0, Math.floor(elapsed))
+  if (t >= total) return { phase: 'done', round: rounds, rounds, left: 0, total }
+  const round = Math.floor(t / cycle) + 1
+  const into = t % cycle
+  return into < workSec
+    ? { phase: 'work', round, rounds, left: workSec - into, total }
+    : { phase: 'rest', round, rounds, left: cycle - into, total }
+}

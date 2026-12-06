@@ -37,7 +37,7 @@ import { entryXp, levelFromXp, liftEntryXp, outcomeKey, skillXp, totalXp, xpLedg
 import { frontier, lineSkills, LINE_BY_ID, nextPlanDay, openSession, resolveDay, resolveSlot } from '../js/plan.js'
 import { weekProgress } from '../js/week.js'
 import { convert, formatWeight, roundDownTo, roundTo, roundUpTo, sameWeight } from '../js/units.js'
-import { GRADUATES, addRepsAim, deloadStatus, evaluateLift, liftIncrement, liftRx, restRemaining } from '../js/lifting.js'
+import { GRADUATES, addRepsAim, deloadStatus, evaluateLift, intervalPhase, liftIncrement, liftRx, restRemaining } from '../js/lifting.js'
 import { lineLifts, resolveGymDay, resolveGymSlot } from '../js/gym-plan.js'
 import { planLoad, startWarnings, weekLoad } from '../js/schedule.js'
 import { load as bodyLoad, sanitize as bodySanitize, validWeight, weightTrend, withWeight as bodyWithWeight } from '../js/body.js'
@@ -664,6 +664,12 @@ group('Stamina finisher')
   check('work caps at 30 s and rest bottoms at 30 s', cap.next.workSec === 30 && cap.next.restSec === 30 && cap.maxed)
   check('a deload finisher halves the rounds', liftRx(ROW, { next: { rounds: 9, workSec: 20, restSec: 60 } }, { deload: true }).rounds === 5)
   check('finisher entries earn XP', xpLedger(derive(section(weekly([cardio(RW, 6, 20, 60)])))).entries.some((e) => e.lift === RW && e.xp > 0))
+  const IV = { rounds: 3, workSec: 20, restSec: 60 }
+  check('interval timer: total excludes the last rest', intervalPhase(IV, 0).total === 3 * 20 + 2 * 60)
+  check('interval timer: starts hard in round 1', intervalPhase(IV, 0).phase === 'work' && intervalPhase(IV, 0).round === 1 && intervalPhase(IV, 0).left === 20)
+  check('interval timer: then easy', intervalPhase(IV, 25).phase === 'rest' && intervalPhase(IV, 25).left === 55 && intervalPhase(IV, 25).round === 1)
+  check('interval timer: round 2 starts after one cycle', intervalPhase(IV, 80).phase === 'work' && intervalPhase(IV, 80).round === 2)
+  check('interval timer: done after the last hard phase', intervalPhase(IV, 200).phase === 'done' && intervalPhase(IV, 179).phase === 'work')
 }
 
 group('Deload suggestions')
@@ -909,6 +915,61 @@ group('Data safety on load')
   check('v2 data is kept under its own key before the v3 upgrade',
     localStorage.getItem(storage.preMigrationKey(2)) === v2raw && storage.loadStatus() === 'migrated' && fromV2.training.plans.gym.days.length === 3)
 
+  // A realistic v2 save, as the Phase 2a app wrote it on the phone: some parts
+  // missing (no gym equipment or gym plan, no units), some extra (keys a
+  // future or older build might have left), and a hold half done.
+  clearAppKeys()
+  const realV2 = {
+    schemaVersion: 2,
+    settings: { category: 'pull', lastTab: 'tree', someOldFlag: true },
+    exportedFrom: 'phone',
+    training: {
+      equipment: { home: { 'pullup-bar': true, rings: false } },
+      plans: { home: { ...structuredClone(DEFAULT_HOME_PLAN), perWeek: 3 } },
+      sessions: [
+        { ...placement(d(0), SEED_PLACEMENTS), note: 'first run' },
+        S(d(1), [
+          { ...timed('push-full-pushup', 70, 'right', true, 0), rx: { sets: 3, reps: 10 }, repsDone: 30, colour: 'blue' },
+          { ...hold('core-hollow-hold', [20, 18], 'hard'), rx: { sets: 2, seconds: 20 } },
+          { ...reps('pull-doorframe-row', 'easy'), extra: 1 },
+        ], { planDay: 'd1', weather: 'rain' }),
+        S(d(3), [timed('push-full-pushup', 66, 'easy', true, 0), test('hb-crow', true)], { planDay: 'd2' }),
+        { id: 'open', day: d(5), loc: 'home', planDay: 'd3', entries: [timed('push-full-pushup', 64, 'easy', true, 0)] },
+      ],
+      activeTimer: { sessionId: 'open', slot: 1, exercise: 'core-hollow-hold', mode: 'hold', startedAt: null, stoppedAt: null, holds: [25], wakeLock: true },
+      unknownSection: { a: 1 },
+    },
+  }
+  const realRaw = JSON.stringify(realV2)
+  localStorage.setItem(STATE_KEY, realRaw)
+  const real = storage.load(TODAY)
+  check('realistic v2: loads as a migration from version 2', storage.loadStatus() === 'migrated' && storage.loadedVersion() === 2 && real.schemaVersion === storage.SCHEMA_VERSION)
+  check('realistic v2: the untouched original is kept byte for byte', localStorage.getItem(storage.preMigrationKey(2)) === realRaw)
+  check('realistic v2: missing gym equipment, gym plan and units are filled in',
+    JSON.stringify(real.training.equipment.gym) === '{}' && real.training.plans.gym.days.length === 3 && real.settings.units === 'lb')
+  check('realistic v2: unknown settings keys survive', real.settings.category === 'pull' && real.settings.someOldFlag === true)
+  check('realistic v2: every session and entry is kept', real.training.sessions.length === 4
+    && real.training.sessions.map((s) => s.entries.length).join() === `${SEED_PLACEMENTS.length},3,2,1`)
+  check('realistic v2: the open session stays open and the half-done hold is kept',
+    !real.training.sessions[3].closed && real.training.activeTimer?.exercise === 'core-hollow-hold' && real.training.activeTimer.holds.join() === '25')
+  check('realistic v2: new sections start empty', JSON.stringify(real.training.lifts) === '{}' && real.training.deloads.length === 0 && real.body.weights.length === 0)
+  // Same data read as if it were already current: home progress must match exactly.
+  const asCurrent = storage.migrate({ ...structuredClone(realV2), schemaVersion: 3 }, TODAY)
+  const dMig = derive(real.training)
+  const dCur = derive(asCurrent.training)
+  check('realistic v2: skill progress is the same after the upgrade',
+    [...dMig.mastered].sort().join() === [...dCur.mastered].sort().join() && dMig.mastered.has('hb-crow')
+      && dMig.evals.get('push-full-pushup').attempts === 3 && dMig.evals.get('core-hollow-hold').attempts === 1)
+  check('realistic v2: XP is the same after the upgrade', totalXp(dMig) === totalXp(dCur) && totalXp(dMig) > 0)
+  storage.save(real)
+  const again = storage.load(TODAY)
+  check('realistic v2: once saved it reads back as current, unchanged',
+    storage.loadStatus() === 'current' && JSON.stringify(again) === JSON.stringify(real))
+  check('realistic v2: a second launch doesn’t replace the original copy', localStorage.getItem(storage.preMigrationKey(2)) === realRaw)
+  const bad = storage.migrate({ schemaVersion: 3, settings: { units: 'kg', migrationNotice: { from: 'x' } } }, TODAY)
+  const good = storage.migrate({ schemaVersion: 3, settings: { migrationNotice: { from: 2, to: 3, day: TODAY } } }, TODAY)
+  check('the upgrade message: a malformed one is dropped, a good one kept', !('migrationNotice' in bad.settings) && good.settings.migrationNotice.from === 2)
+
   clearAppKeys()
   localStorage.setItem(STATE_KEY, v1raw)
   const failed = storage.load(TODAY, () => { throw new Error('synthetic migration bug') })
@@ -998,6 +1059,11 @@ group('State actions')
   check('a migration is saved on start-up', JSON.parse(localStorage.getItem(STATE_KEY)).schemaVersion === storage.SCHEMA_VERSION)
   check('…after the original was kept', JSON.parse(localStorage.getItem(storage.preMigrationKey(1))).schemaVersion === 1)
   check('a clean start reports no problem', st.startupProblem() === null)
+  check('the upgrade leaves a message naming both versions', st.getState().settings.migrationNotice?.from === 1
+    && st.getState().settings.migrationNotice.to === storage.SCHEMA_VERSION)
+  check('…which is saved, so it survives closing the app', JSON.parse(localStorage.getItem(STATE_KEY)).settings.migrationNotice?.from === 1)
+  st.dismissMigrationNotice()
+  check('dismissing the message removes it for good', !('migrationNotice' in st.getState().settings) && !('migrationNotice' in storage.load(TODAY).settings))
   st.resetAll(TODAY)
   check('reset gives seeded defaults', st.getDerived().mastered.has('push-incline-pushup') && st.getTraining().sessions.length === 1)
   let hits = 0

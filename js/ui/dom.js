@@ -71,6 +71,7 @@ export function formatEntry(entry) {
     case 'timed': return `${entry.completed ? formatDuration(entry.durationSec) : 'Not finished'}${entry.rx?.reps ? ` · ${entry.rx.sets ?? ''}×${entry.rx.reps}` : ''}${rating}`
     case 'reps': return `${entry.completed ? 'Done' : 'Not finished'}${rating}`
     case 'hold': return `${(entry.holds ?? []).map((s) => `${s}s`).join(' / ') || 'No sets'}${rating}`
+    case 'lift': case 'cardio': return formatGymEntry(entry)
     case 'hang': return `${entry.pain ? 'Stopped: finger pain' : entry.completed ? 'Protocol done' : 'Not finished'}${rating}`
     default: return entry.mode
   }
@@ -80,4 +81,53 @@ export function formatEntry(entry) {
 export function shortDay(key) {
   const [y, m, d] = key.split('-').map(Number)
   return new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })
+}
+
+// ------------------------------------------------------------------- gym ----
+
+/** "20 lb", "20 lb each", "bodyweight". */
+export function formatLoad(weight, unit, perHand = false) {
+  if (weight === null || weight === undefined) return 'bodyweight'
+  if (weight === 0) return 'bodyweight'
+  const rounded = Math.round(weight * 10) / 10
+  return `${rounded} ${unit}${perHand ? ' each' : ''}`
+}
+
+/** A lift's rep range for its sets: "3 × 8–12", "3 × 30–45 s each side". */
+export function formatRange(rx) {
+  const unit = rx.repUnit === 'sec' ? ' s' : ''
+  return `${rx.sets} × ${rx.reps[0]}–${rx.reps[1]}${unit}${rx.side === 'each' ? ' each side' : ''}`
+}
+
+const ACTION_TEXT = {
+  start: 'First time: start light and learn the movement.',
+  'add-weight': 'You hit the top of the range: weight goes up.',
+  'add-reps': 'Same weight: beat last time by a rep.',
+  reduce: 'Stalled, so lighter for now: build back up.',
+  top: 'Top of the range: keep every rep clean.',
+  deload: 'Deload week: two easy sets, lighter weight.',
+}
+
+/** A gym prescription (lifting.liftRx) as one short line. */
+export function formatLiftRx(rx) {
+  if (!rx) return ''
+  if (rx.kind === 'cardio') return `${rx.rounds} × ${rx.workSec} s hard / ${rx.restSec} s easy`
+  return `${formatRange(rx)} · ${formatLoad(rx.weight, rx.unit, rx.perHand)}`
+}
+
+/** Why the prescription is what it is, plus the reps to aim for. */
+export function formatLiftNote(rx) {
+  if (!rx || rx.kind === 'cardio') return rx?.deload ? 'Deload week: fewer rounds, easy pace.' : ''
+  const aim = rx.action === 'add-reps' ? ` Aim: ${rx.aim.join(' · ')}.` : ''
+  return `${ACTION_TEXT[rx.action] ?? ''}${aim}`
+}
+
+/** One logged lift or finisher entry. */
+export function formatGymEntry(entry) {
+  const rating = entry.rating ? ` · ${entry.rating}` : ''
+  if (entry.mode === 'cardio') {
+    return `${entry.completed ? 'Done' : 'Not finished'}: ${entry.rounds ?? '?'} × ${entry.workSec ?? '?'}/${entry.restSec ?? '?'} s${rating}`
+  }
+  const load = entry.weight === null || entry.weight === undefined ? 'bodyweight' : `${entry.weight} ${entry.unit}`
+  return `${load} · ${(entry.reps ?? []).join(', ') || 'no sets'}${rating}`
 }

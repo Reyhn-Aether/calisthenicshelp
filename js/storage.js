@@ -34,6 +34,11 @@ export const SCHEMA_VERSION = 3
 function sanitizeSettings(raw) {
   const settings = raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {}
   if (!UNITS.includes(settings.units)) settings.units = 'lb'
+  // The "data was upgraded" message (set by state.js after a migration).
+  const notice = settings.migrationNotice
+  if (notice !== undefined && !(notice && Number.isInteger(notice.from) && Number.isInteger(notice.to))) {
+    delete settings.migrationNotice
+  }
   return settings
 }
 
@@ -99,6 +104,7 @@ function write(key, state) {
  */
 let lastLoad = 'empty'
 let lastLoadError = null
+let lastLoadVersion = null
 let locked = false
 
 export function loadStatus() {
@@ -108,6 +114,11 @@ export function loadStatus() {
 /** The error behind 'migration-failed' (or a parse error), for display. */
 export function loadError() {
   return lastLoadError
+}
+
+/** The schema version the last load found in storage (null when nothing usable was there). */
+export function loadedVersion() {
+  return lastLoadVersion
 }
 
 /** True when saving is refused to protect data that couldn't be loaded. */
@@ -139,6 +150,7 @@ function keepRaw(key, raw) {
 export function load(today = dayKey(), migrateWith = migrate) {
   lastError = null
   lastLoadError = null
+  lastLoadVersion = null
   locked = false
   const raw = read(KEY)
   if (lastError) {
@@ -164,6 +176,7 @@ export function load(today = dayKey(), migrateWith = migrate) {
   }
 
   const version = Number.isInteger(parsed?.schemaVersion) ? parsed.schemaVersion : 1
+  lastLoadVersion = version
   if (version > SCHEMA_VERSION) {
     // Written by a newer app than this one (an old cached copy running):
     // never downgrade it.
