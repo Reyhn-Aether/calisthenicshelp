@@ -71,7 +71,11 @@ gym ring on the home page tracks the week's gym sessions.
 - **Quests** — short daily/weekly goals with bonus XP.
 - **Badges and colour themes.**
 - **Climbing log** — bouldering sessions and grades. No date yet.
-
+- **Food tracking** — the first step toward a broader life/health tracker,
+  added as its own module alongside training. Staged: a manual daily
+  calories/protein/water log, then saved foods and meals, then food search and
+  barcode scanning against a keyless public source (the only feature that
+  would use the network, and optional). No date yet.
 ## Running locally
 
 The app is static, but ES modules and service workers need a real HTTP origin —
@@ -127,3 +131,6 @@ Data is kept in `localStorage` for this browser on this device only. Clearing
 Chrome's site data, or uninstalling the app, deletes it. Phase 2a adds JSON
 export/import as the backup mechanism; until then, treat the data as
 disposable.
+
+Health data stays on the phone. Exported backup files are gitignored and must
+never be committed to this repo.

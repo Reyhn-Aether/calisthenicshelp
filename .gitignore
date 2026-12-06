@@ -1,0 +1,2 @@
+# Exported app backups contain personal health data. Never commit them.
+calisthenicshelp-backup-*.json

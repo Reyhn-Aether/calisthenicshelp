@@ -6,6 +6,8 @@ Guidance for working in this repo.
 
 A personal calisthenics progression PWA for one user (the repo owner), installed
 on an Android phone. Gamified: skill tree, XP/levels, streaks, quests, badges.
+It will grow into a broader life/health tracker (food tracking is planned), so
+training is the first tracker, not the whole app.
 
 ## Hard constraints
 
@@ -52,6 +54,16 @@ convenience.
   assuming a shape, and never throw on a parse failure — fall back to defaults.
 - When a phase changes the shape, bump `schemaVersion` and add a migration.
   Existing phone data must survive deploys.
+- **Modular by tracker.** The root holds schemaVersion, shared settings,
+  and one top-level section per tracker (	raining now, ood later). Each
+  tracker owns its section: its own defaults, sanitizer and migration step,
+  its own data and rules modules. storage.js composes the sections and never
+  needs to know a tracker's shape. Adding a tracker means adding a section, not
+  reshaping existing ones. Export/import covers every section.
+- **Health data never goes in the repo.** Logged data lives only in
+  localStorage on the phone. Exported backups
+  (calisthenicshelp-backup-*.json) are gitignored; never commit one, and
+  never use real logged data as a fixture. Selftests use synthetic data.
 
 ## Phase plan
 
@@ -90,14 +102,21 @@ the next phase's code early.
 7. **Climbing log.** Later, no date. Bouldering sessions and grades (target
    V10), feeding the weekly view and, eventually, hangboard scheduling. Nothing
    is built for it before then; don't stub code for it.
+8. **Food tracking.** Later, no date, as a separate ood tracker section.
+   Staged: (1) manual daily calories, protein and water log; (2) saved foods
+   and meals; (3) food search and barcode scan. Stage 3 needs the network and
+   a keyless public source, which is an exception to "nothing leaves the
+   device": only the barcode or search term may be sent, never logged data;
+   it must be optional, and everything else must keep working offline. Settle
+   the source and the exception before building stage 3. Barcode scanning
+   should use the browser's built-in BarcodeDetector, not a library.
 
 ## Training rules (Phase 2)
 
 These are the agreed rules. Every number is a named, tunable constant in one
 place (`js/rules.js` or the data modules), never a literal buried in logic.
 
-- **Skill progress comes only from the log.** Stored: equipment, plans,
-  sessions and their entries. Derived, never stored: skill state
+- **Skill progress comes only from the log.** Stored, in the 	raining`n  section: equipment, plans, sessions and their entries. Derived, never stored: skill state
   (hidden/locked/available/practicing/mastered), XP, level, the next rotation
   day, weekly ring progress, what each plan slot resolves to.
 - **Placement tests.** A passed `test` entry marks a skill mastered and earns no
