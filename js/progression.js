@@ -10,6 +10,7 @@ import { addDays, daysBetween, weekStartKey } from './dates.js'
 import { STAGES } from './data/hangboard.js'
 import { SKILLS } from './data/skills.js'
 import { SKILL_BY_ID, prereqClosure } from './tree.js'
+import { deriveGym } from './lifting.js'
 import {
   CALIBRATION_ATTEMPTS, FINGER_MAX_PER_WEEK, FINGER_MIN_DAYS_ON_STAGE, FINGER_MIN_GAP_DAYS,
   FINGER_PAIN_PAUSE_DAYS, FINGER_SESSIONS_TO_ADVANCE, HOLD_STEP_SECONDS, MASTERY_STREAK,
@@ -295,6 +296,7 @@ export function prescription(skill, ev, fingers) {
  *   tested: Map<string, string>,     skill id -> day it was cleared by a placement test
  *   mastered: Set<string>,
  *   masteredOn: Map<string, string>, skill id -> first day mastered (test or training)
+ *   gym: { evals, unlocks },          gym lifts (lifting.deriveGym)
  * }}
  */
 export function derive(section) {
@@ -312,7 +314,7 @@ export function derive(section) {
 
   const bySkill = new Map()
   for (const entry of entries) {
-    if (entry.mode === 'test' || entry.mode === 'lift') continue
+    if (entry.mode === 'test' || entry.mode === 'lift' || entry.mode === 'cardio') continue
     if (!bySkill.has(entry.exercise)) bySkill.set(entry.exercise, [])
     bySkill.get(entry.exercise).push(entry)
   }
@@ -340,5 +342,5 @@ export function derive(section) {
     }
   }
 
-  return { entries, evals, fingers, tested, mastered, masteredOn }
+  return { entries, evals, fingers, tested, mastered, masteredOn, gym: deriveGym(section, entries) }
 }

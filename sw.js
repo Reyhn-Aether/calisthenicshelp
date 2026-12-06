@@ -15,7 +15,7 @@
 // Updates are found by the browser re-checking sw.js (registered with
 // updateViaCache 'none', and re-checked when the app comes to the front).
 
-const VERSION = 4
+const VERSION = 5
 const CACHE = `calisthenicshelp-v${VERSION}`
 const PREFIX = 'calisthenicshelp-'
 const SCOPE = new URL('./', self.location).pathname // '/calisthenicshelp/' on Pages
@@ -47,12 +47,20 @@ const SHELL = [
   './js/tree.js',
   './js/xp.js',
   './js/dates.js',
+  './js/units.js',
+  './js/lifting.js',
+  './js/gym-plan.js',
+  './js/schedule.js',
+  './js/body.js',
   './js/data/skills.js',
   './js/data/lines.js',
   './js/data/equipment.js',
   './js/data/default-plan.js',
   './js/data/hangboard.js',
   './js/data/howto.js',
+  './js/data/lifts.js',
+  './js/data/gym-lines.js',
+  './js/data/gym-howto.js',
   './icons/icon-192.png',
   './icons/icon-512.png',
 ]

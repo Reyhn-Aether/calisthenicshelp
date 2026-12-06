@@ -10,6 +10,7 @@
 
 import { dayKey } from './dates.js'
 import { TRACKERS } from './trackers.js'
+import { UNITS } from './units.js'
 
 const KEY = 'calisthenicshelp:state'
 const BACKUP_KEY = 'calisthenicshelp:backup'          // state before the last import
@@ -25,10 +26,10 @@ export function preMigrationKey(version) {
  * Schema history:
  *   1  Phase 1: { skills: { [id]: { status, updated } }, settings }
  *   2  Phase 2a: per-tracker sections; skill progress comes from the log.
+ *   3  Phase 2b: gym plan, lift and finisher entries, lift overrides, deloads;
+ *      the body tracker (weekly body weight).
  */
-export const SCHEMA_VERSION = 2
-
-const UNITS = ['lb', 'kg']
+export const SCHEMA_VERSION = 3
 
 function sanitizeSettings(raw) {
   const settings = raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {}

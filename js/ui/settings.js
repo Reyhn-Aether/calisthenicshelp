@@ -24,7 +24,7 @@ function equipmentCard(ctx) {
         attrs: { role: 'switch', 'aria-checked': String(on) },
       })] })
     }) }),
-    el('p', { className: 'muted', text: 'Gym equipment arrives with Phase 2b.' }),
+    el('p', { className: 'muted', text: 'Gym equipment toggles arrive with the gym screens in the next update.' }),
   ] })
 }
 
@@ -89,7 +89,7 @@ function unitsCard(ctx) {
   const units = ctx.state.settings.units
   return el('section', { className: 'card', children: [
     el('h2', { text: 'Weight units' }),
-    el('p', { className: 'muted', text: 'Used for gym lifts in Phase 2b.' }),
+    el('p', { className: 'muted', text: 'Used for gym lifts and body weight.' }),
     el('div', { className: 'seg', children: ['lb', 'kg'].map((u) => button(u, 'units', {
       className: 'seg__btn' + (u === units ? ' seg__btn--on' : ''),
       data: { units: u },

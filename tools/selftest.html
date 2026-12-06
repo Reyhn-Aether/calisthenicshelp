@@ -23,16 +23,24 @@
 import { SKILLS, CATEGORIES, XP_BY_TIER } from '../js/data/skills.js'
 import { HOWTO } from '../js/data/howto.js'
 import { LINES } from '../js/data/lines.js'
-import { HOME_EQUIPMENT } from '../js/data/equipment.js'
+import { GYM_EQUIPMENT, HOME_EQUIPMENT } from '../js/data/equipment.js'
+import { LIFTS, LIFT_BY_ID } from '../js/data/lifts.js'
+import { GYM_LINES, GYM_LINE_BY_ID } from '../js/data/gym-lines.js'
+import { GYM_HOWTO } from '../js/data/gym-howto.js'
 import { STAGES } from '../js/data/hangboard.js'
-import { DEFAULT_HOME_PLAN, SEED_PLACEMENTS } from '../js/data/default-plan.js'
+import { DEFAULT_GYM_PLAN, DEFAULT_HOME_PLAN, SEED_PLACEMENTS } from '../js/data/default-plan.js'
 import { addDays, dayKey, daysBetween, isDayKey, weekStartKey } from '../js/dates.js'
 import { SKILL_BY_ID, displayState, isUnlocked, missingPrereqs, prereqClosure, buildTree, treeTotals } from '../js/tree.js'
 import { hasEquipment } from '../js/equipment.js'
 import { derive, fingerAvailability, modeOf, prescription } from '../js/progression.js'
-import { entryXp, levelFromXp, outcomeKey, skillXp, totalXp, xpLedger, xpToAdvance } from '../js/xp.js'
+import { entryXp, levelFromXp, liftEntryXp, outcomeKey, skillXp, totalXp, xpLedger, xpToAdvance } from '../js/xp.js'
 import { frontier, lineSkills, LINE_BY_ID, nextPlanDay, openSession, resolveDay, resolveSlot } from '../js/plan.js'
 import { weekProgress } from '../js/week.js'
+import { convert, formatWeight, roundDownTo, roundTo, roundUpTo, sameWeight } from '../js/units.js'
+import { GRADUATES, addRepsAim, deloadStatus, evaluateLift, liftIncrement, liftRx, restRemaining } from '../js/lifting.js'
+import { lineLifts, resolveGymDay, resolveGymSlot } from '../js/gym-plan.js'
+import { planLoad, startWarnings, weekLoad } from '../js/schedule.js'
+import { load as bodyLoad, sanitize as bodySanitize, validWeight, weightTrend, withWeight as bodyWithWeight } from '../js/body.js'
 import * as training from '../js/training.js'
 import * as R from '../js/rules.js'
 
@@ -411,7 +419,8 @@ group('Plan: rotation')
 // ===========================================================================
 group('Weekly goals')
 {
-  const plan = structuredClone(DEFAULT_HOME_PLAN) // 3 days × 5 slots, perWeek 3
+  const plan = structuredClone(DEFAULT_HOME_PLAN) // 3 days × 5 slots
+  plan.perWeek = 3                                // fixed here so the default can change
   const wk = (sessions, extra = {}) => weekProgress({ plan, sessions, loc: 'home', today: TODAY, ...extra })
   const e = (slot) => timed('push-full-pushup', 60, 'right', true, slot)
   const a = wk([])
@@ -439,15 +448,322 @@ group('Weekly goals')
 }
 
 // ===========================================================================
+group('Gym data integrity')
+{
+  const liftIds = LIFTS.map((l) => l.id)
+  const gymEquip = new Set(GYM_EQUIPMENT.map((e) => e.id))
+  check('unique lift ids', new Set(liftIds).size === liftIds.length)
+  check('lift ids never collide with skill ids', liftIds.every((id) => !SKILL_BY_ID.has(id)))
+  check('unique gym equipment ids, none shared with home', new Set(GYM_EQUIPMENT.map((e) => e.id)).size === GYM_EQUIPMENT.length
+    && GYM_EQUIPMENT.every((e) => !equipIds.has(e.id)))
+  check('lift equipment ids are known gym equipment',
+    LIFTS.every((l) => l.equip.length && l.equip.every((alt) => alt.length && alt.every((id) => gymEquip.has(id)))),
+    LIFTS.filter((l) => l.equip.some((alt) => alt.some((id) => !gymEquip.has(id)))).map((l) => l.id).join(', '))
+  const badLift = LIFTS.filter((l) => l.kind === 'lift' && !(
+    l.sets > 0 && l.reps.length === 2 && l.reps[0] > 0 && l.reps[0] < l.reps[1]
+    && (l.start === null ? l.increment === null
+      : ['lb', 'kg'].every((u) => l.start[u] >= 0 && l.increment[u] > 0))
+    && l.rest in R.REST_SECONDS && l.xp > 0 && l.cue))
+  check('lifts are well formed (sets, range, start, increment, rest, xp, cue)', badLift.length === 0, badLift.map((l) => l.id).join(', '))
+  check('every lift and finisher has how-to text (3+ steps, 2+ mistakes)',
+    LIFTS.every((l) => GYM_HOWTO[l.id]?.steps?.length >= 3 && GYM_HOWTO[l.id]?.mistakes?.length >= 2),
+    LIFTS.filter((l) => !(GYM_HOWTO[l.id]?.steps?.length >= 3 && GYM_HOWTO[l.id]?.mistakes?.length >= 2)).map((l) => l.id).join(', '))
+  check('no gym how-to for unknown lifts', Object.keys(GYM_HOWTO).every((id) => LIFT_BY_ID.has(id)))
+  check('gym line ids are unique and start with g-', new Set(GYM_LINES.map((l) => l.id)).size === GYM_LINES.length
+    && GYM_LINES.every((l) => l.id.startsWith('g-') && !LINE_BY_ID.has(l.id)))
+  const itemId = (item) => (typeof item === 'string' ? item : item.id)
+  check('gym lines reference known lifts of the right kind', GYM_LINES.every((line) => line.lifts.every((item) => {
+    const lift = LIFT_BY_ID.get(itemId(item))
+    return lift && (line.kind === 'choice' ? lift.kind === 'cardio' : lift.kind === 'lift')
+      && (typeof item === 'string' || gymEquip.has(item.onlyWithout))
+  })))
+  check('default gym plan: 3 days, 3 a week, known lines (alternatives too)',
+    DEFAULT_GYM_PLAN.days.length === 3 && DEFAULT_GYM_PLAN.perWeek === 3
+      && DEFAULT_GYM_PLAN.days.every((day) => day.slots.every((s) => GYM_LINE_BY_ID.has(s.line) && (!s.alt || GYM_LINE_BY_ID.has(s.alt)))))
+  const patterns = (day) => new Set(day.slots.map((s) => LIFT_BY_ID.get(itemId(GYM_LINE_BY_ID.get(s.line).lifts[0])).pattern))
+  check('every gym day has a main lift, push, pull, leg/hip, core and a finisher', DEFAULT_GYM_PLAN.days.every((day) => {
+    const p = patterns(day)
+    const main = ['squat', 'hinge', 'hip'].includes(LIFT_BY_ID.get(itemId(GYM_LINE_BY_ID.get(day.slots[0].line).lifts[0])).pattern)
+    return main && ['push', 'pull', 'core', 'stamina'].every((x) => p.has(x)) && (p.has('legs') || p.size >= 6)
+  }))
+  check('day C’s carry swaps for ab-wheel rollouts', DEFAULT_GYM_PLAN.days[2].slots.some((s) => s.line === 'g-core-carry' && s.alt === 'g-core-rollout' && s.swapped === false))
+  check('default home + gym sessions fit the weekly cap',
+    DEFAULT_HOME_PLAN.perWeek + DEFAULT_GYM_PLAN.perWeek <= R.WEEKLY_SESSION_CAP && DEFAULT_HOME_PLAN.perWeek === 2)
+  check('a gym day never repeats a lift', DEFAULT_GYM_PLAN.days.every((day) => {
+    const lifts = day.slots.flatMap((s) => GYM_LINE_BY_ID.get(s.line).lifts.map(itemId))
+    return new Set(lifts).size === lifts.length
+  }))
+}
+
+// ===========================================================================
+group('Units (lb/kg)')
+check('45 lb ≈ 20.41 kg', Math.abs(convert(45, 'lb', 'kg') - 20.4117) < 1e-3)
+check('kg → lb → kg round trips', near(convert(convert(37.5, 'kg', 'lb'), 'lb', 'kg'), 37.5))
+check('same unit is untouched; null stays null', convert(42, 'kg', 'kg') === 42 && convert(null, 'lb', 'kg') === null)
+check('round to the increment', roundTo(20.41, 2.5) === 20 && roundTo(26.46, 5) === 25 && roundTo(11.34, 2) === 12)
+check('round down / up to the increment', roundDownTo(18, 5) === 15 && roundUpTo(81, 5) === 85 && roundDownTo(-3, 5) === 0)
+check('sameWeight compares across units', sameWeight(45, 'lb', 20.4, 'kg') && !sameWeight(45, 'lb', 22.5, 'kg') && sameWeight(null, 'lb', null, 'kg'))
+check('formatWeight', formatWeight(45, 'lb') === '45 lb' && formatWeight(20.45, 'kg') === '20.5 kg' && formatWeight(null, 'lb') === 'bodyweight')
+
+// ---- gym builders ----------------------------------------------------------
+const GS = (day, entries, extra = {}) => S(day, entries, { loc: 'gym', ...extra })
+const lift = (exercise, weight, repsDone, rating = 'right', unit = 'lb', slot = null) =>
+  ({ id: uid(), exercise, mode: 'lift', weight, unit, reps: repsDone, rating, slot })
+const cardio = (exercise, rounds, workSec, restSec, rating = 'right', completed = true) =>
+  ({ id: uid(), exercise, mode: 'cardio', completed, rounds, workSec, restSec, rating, slot: null })
+/** One gym session per entry, a week apart starting on d(0). */
+const weekly = (entries) => entries.map((e, i) => GS(d(7 * i), [e]))
+const gymOf = (sessions, extra = {}) => derive({ ...section(sessions), ...extra }).gym
+const evOf = (id, sessions, extra) => gymOf(sessions, extra).evals.get(id)
+const BENCH = LIFT_BY_ID.get('db-bench-press') // 3 × 8–12, +5 lb / +2 kg
+const B = 'db-bench-press'
+
+group('Double progression')
+{
+  const fresh = liftRx(BENCH, evOf(B, []), { unit: 'lb' })
+  check('no history: light start weight, bottom of the range', fresh.weight === 20 && fresh.action === 'start' && fresh.aim.join() === '8,8,8' && fresh.sets === 3)
+  check('…in kg too', liftRx(BENCH, null, { unit: 'kg' }).weight === 8)
+  const own = { [B]: { start: 25, increment: null, unit: 'lb' } }
+  check('the user’s start weight wins, converted for kg', liftRx(BENCH, null, { unit: 'lb', overrides: own }).weight === 25
+    && liftRx(BENCH, null, { unit: 'kg', overrides: own }).weight === 12)
+  check('an increment override is used', liftIncrement(BENCH, 'lb', { [B]: { start: null, increment: 2.5, unit: 'lb' } }) === 2.5
+    && liftIncrement(BENCH, 'kg', {}) === 2)
+
+  const top = evOf(B, weekly([lift(B, 20, [12, 12, 12])]))
+  check('every set at the top → add weight, back to the bottom', top.next.action === 'add-weight' && top.next.weight === 25 && top.next.aim.join() === '8,8,8')
+  check('…and that counts as target met', top.outcomes[0].targetMet && top.outcomes[0].completed)
+  const hard = evOf(B, weekly([lift(B, 20, [12, 12, 12], 'hard')]))
+  check('top of the range but rated hard → keep the weight', hard.next.action === 'add-reps' && hard.next.weight === 20)
+  const mid = evOf(B, weekly([lift(B, 20, [10, 9, 8])]))
+  check('otherwise keep the weight, +1 rep on the weakest set', mid.next.action === 'add-reps' && mid.next.weight === 20 && mid.next.aim.join() === '10,9,9')
+  check('missing sets aim at the bottom of the range', addRepsAim([10], 3, [8, 12]).join() === '10,9,8')
+  check('aims never pass the top', addRepsAim([12, 12, 11], 3, [8, 12]).join() === '12,12,12')
+  const gains = evOf(B, weekly([lift(B, 20, [9, 9, 9]), lift(B, 20, [10, 9, 9]), lift(B, 20, [10, 10, 9])]))
+  check('rep gains every time is not a stall', gains.next.action === 'add-reps' && gains.stallRun === 1)
+  const stall = evOf(B, weekly([lift(B, 20, [10, 9, 8]), lift(B, 20, [10, 9, 8]), lift(B, 20, [9, 9, 8])]))
+  check('3 sessions at one weight without a rep gain → suggest −10%, rounded to the increment', stall.next.action === 'reduce' && stall.next.weight === 15)
+  const below1 = evOf(B, weekly([lift(B, 20, [7, 6, 6])]))
+  check('one session below the range → still add reps', below1.next.action === 'add-reps')
+  const below2 = evOf(B, weekly([lift(B, 20, [7, 6, 6]), lift(B, 20, [8, 7, 6])]))
+  check('2 in a row with a set below the range → reduce', below2.next.action === 'reduce' && below2.next.weight === 15)
+  check('…a set below the range is not completed', !below1.outcomes[0].completed)
+  const reset = evOf(B, weekly([lift(B, 20, [10, 9, 8]), lift(B, 20, [10, 9, 8]), lift(B, 25, [8, 8, 8]), lift(B, 25, [8, 8, 8])]))
+  check('a new weight restarts the stall count', reset.next.action === 'add-reps' && reset.stallRun === 2)
+
+  const assisted = { ...BENCH, id: 'synthetic-assisted', assisted: true }
+  const a = evaluateLift(assisted, [{ id: 'a', day: d(0), weight: 50, unit: 'lb', reps: [12, 12, 12], rating: 'right' }])
+  check('assisted lifts run in reverse: less assistance is progress', a.next.weight === 45 && a.next.action === 'add-weight')
+  const aStall = evaluateLift(assisted, [0, 7].map((n) => ({ id: `s${n}`, day: d(n), weight: 50, unit: 'lb', reps: [7, 6, 6], rating: 'right' })))
+  check('…and a stall adds assistance', aStall.next.action === 'reduce' && aStall.next.weight === 55)
+
+  const K = 'hanging-knee-raise'
+  const knee = LIFT_BY_ID.get(K)
+  check('a bodyweight lift prescribes no weight', liftRx(knee, null, { unit: 'lb' }).weight === null)
+  const kneeTop = evOf(K, weekly([lift(K, null, [15, 15, 15])]))
+  check('…and holds at the top of the range', kneeTop.next.action === 'top' && kneeTop.next.weight === null && kneeTop.next.aim.join() === '15,15,15')
+  const kneeStuck = evOf(K, weekly([lift(K, null, [10, 10, 10]), lift(K, null, [10, 10, 10]), lift(K, null, [10, 10, 10])]))
+  check('…and can’t be reduced', kneeStuck.next.action === 'add-reps' && kneeStuck.next.weight === null)
+  const X = 'back-extension'
+  check('bodyweight with load to add: 0 → first increment', evOf(X, weekly([lift(X, 0, [15, 15, 15])])).next.weight === 5)
+
+  const kg = evOf(B, weekly([lift(B, 10, [12, 12, 12], 'right', 'kg')]))
+  check('progression runs in the entry’s unit', kg.next.weight === 12 && kg.next.unit === 'kg')
+  check('…and is shown in the display unit, rounded to the increment', liftRx(BENCH, kg, { unit: 'lb' }).weight === 25)
+  const mixed = evOf(B, weekly([lift(B, 20, [10, 9, 8]), lift(B, 9.1, [10, 9, 8], 'right', 'kg'), lift(B, 20, [9, 9, 8])]))
+  check('the same weight in another unit still counts as the same weight', mixed.next.action === 'reduce')
+}
+
+group('Deload weeks and lift unlocks')
+{
+  // Synthetic: three weeks of bench, the third a deload week.
+  const sessions = weekly([lift(B, 20, [10, 9, 8]), lift(B, 20, [10, 9, 8]), lift(B, 20, [12, 12, 12])])
+  const deloadWeek = weekStartKey(d(14), R.WEEK_START)
+  const ev = evOf(B, sessions, { deloads: [{ week: deloadWeek, action: 'taken' }] })
+  check('deload entries don’t progress a lift', ev.next.action === 'add-reps' && ev.next.weight === 20 && ev.history[2].deload)
+  check('…but still count as sessions', ev.sessions === 3)
+  const skipped = evOf(B, sessions, { deloads: [{ week: deloadWeek, action: 'skipped' }] })
+  check('a skipped deload changes nothing', skipped.next.action === 'add-weight')
+  const rx = liftRx(BENCH, { next: { weight: 25, unit: 'lb', action: 'add-reps', aim: [10, 9, 9] } }, { unit: 'lb', deload: true })
+  check('a deload prescribes 2 sets at 80%, rounded down, at the bottom of the range', rx.sets === 2 && rx.weight === 20 && rx.aim.join() === '8,8' && rx.action === 'deload')
+
+  const G = 'goblet-squat'
+  const six = (gapDays, last = 'right') => [0, 1, 2, 3, 4, 5].map((i) => GS(d(i * gapDays), [lift(G, 20, [8, 8, 8], i === 5 ? last : 'right')]))
+  check('6 sessions over 3+ weeks unlock the next lift', evOf(G, six(7)).unlockedOn === d(35))
+  check('6 sessions in under 21 days don’t', evOf(G, six(3)).unlockedOn === null)
+  check('the 21 days can take more sessions', evOf(G, [0, 3, 6, 9, 12, 15, 21].map((n) => GS(d(n), [lift(G, 20, [8, 8, 8])]))).unlockedOn === d(21))
+  check('a hard session among the last 2 holds the unlock', evOf(G, six(7, 'hard')).unlockedOn === null)
+  const later = [...six(7, 'hard'), GS(d(42), [lift(G, 20, [8, 8, 8])]), GS(d(49), [lift(G, 20, [8, 8, 8])])]
+  check('…until 2 calm sessions follow', evOf(G, later).unlockedOn === d(49))
+  check('unlocks are sticky', evOf(G, [...six(7), GS(d(42), [lift(G, 20, [8, 8, 8], 'hard')])]).unlockedOn === d(35))
+  const gym = gymOf(six(7))
+  check('an unlock is listed for the XP bonus', gym.unlocks.some((u) => u.lift === G && u.day === d(35)))
+  check('the last lift of a line never “unlocks” anything', !GRADUATES.has('back-squat') && GRADUATES.has('leg-press'))
+  const led = xpLedger(derive(section(six(7))))
+  check('lift entries earn XP; the unlock earns the lift’s XP once',
+    led.entries.filter((e) => e.lift === G).length === 6 && led.bonuses.filter((b) => b.lift === G).length === 1
+      && led.bonuses.find((b) => b.lift === G).xp === LIFT_BY_ID.get(G).xp)
+  const topXp = liftEntryXp(BENCH, { completed: true, targetMet: true, rating: 'right' })
+  check('lift entry XP = xp × 0.1 × multiplier', near(topXp, BENCH.xp * 0.1 * 0.75))
+}
+
+group('Gym planner')
+{
+  const DB = { dumbbells: true }
+  const FULL = { dumbbells: true, barbell: true, 'squat-rack': true, 'leg-press': true }
+  const G = 'goblet-squat'
+  const unlocked = gymOf([0, 1, 2, 3, 4, 5].map((i) => GS(d(i * 7), [lift(G, 20, [8, 8, 8])])))
+  const none = gymOf([])
+  check('lines skip lifts you don’t have equipment for', resolveGymSlot({ line: 'g-squat' }, { gym: none, owned: DB }).primary.id === G)
+  check('machines come first', resolveGymSlot({ line: 'g-squat' }, { gym: none, owned: FULL }).primary.id === 'leg-press')
+  const up = resolveGymSlot({ line: 'g-squat' }, { gym: unlocked, owned: { ...FULL, 'leg-press': false } })
+  check('an unlocked barbell lift takes the slot, flagged for the form reminder',
+    up.primary.id === 'back-squat' && up.unlocked && up.firstTime && up.previous.id === G)
+  const after = gymOf([...[0, 1, 2, 3, 4, 5].map((i) => GS(d(i * 7), [lift(G, 20, [8, 8, 8])])), GS(d(42), [lift('back-squat', 45, [6, 6, 6])])])
+  check('…the reminder flag clears after its first session', !resolveGymSlot({ line: 'g-squat' }, { gym: after, owned: DB }).unlocked
+    && resolveGymSlot({ line: 'g-squat' }, { gym: after, owned: { ...DB, barbell: true, 'squat-rack': true } }).unlocked === false)
+  check('without the barbell the unlocked lift stays put', resolveGymSlot({ line: 'g-squat' }, { gym: unlocked, owned: DB }).primary.id === G)
+  check('a line with nothing owned is empty', resolveGymSlot({ line: 'g-squat' }, { gym: none, owned: {} }).status === 'empty')
+  check('unknown lines are flagged', resolveGymSlot({ line: 'nope' }, { gym: none, owned: FULL }).status === 'unknown')
+  check('finishers take the first owned machine in the day’s order',
+    resolveGymSlot({ line: 'g-finish-row' }, { gym: none, owned: { bike: true, sled: true } }).primary.id === 'bike-intervals'
+      && resolveGymSlot({ line: 'g-finish-sled' }, { gym: none, owned: { bike: true, sled: true } }).primary.id === 'sled-push'
+      && resolveGymSlot({ line: 'g-finish-row' }, { gym: none, owned: { 'air-bike': true } }).primary.id === 'bike-intervals')
+  const carry = { line: 'g-core-carry', alt: 'g-core-rollout', swapped: false }
+  check('the swap toggle picks the alternative line', resolveGymSlot(carry, { gym: none, owned: { dumbbells: true, 'ab-wheel': true } }).primary.id === 'suitcase-carry'
+    && resolveGymSlot({ ...carry, swapped: true }, { gym: none, owned: { dumbbells: true, 'ab-wheel': true } }).primary.id === 'ab-wheel-rollout')
+  check('fallbacks drop out once the preferred machine is owned',
+    !lineLifts(GYM_LINE_BY_ID.get('g-hip-thrust'), { 'glute-drive': true, dumbbells: true, 'adjustable-bench': true }).some((l) => l.id === 'db-hip-thrust')
+      && lineLifts(GYM_LINE_BY_ID.get('g-hip-thrust'), { dumbbells: true, 'adjustable-bench': true })[0].id === 'db-hip-thrust')
+  check('a pinned lift is trained as is', resolveGymSlot({ line: 'g-squat', pin: 'goblet-squat' }, { gym: unlocked, owned: FULL }).primary.id === G)
+  const dup = resolveGymDay({ slots: [{ line: 'g-squat' }, { line: 'g-squat' }] }, { gym: none, owned: DB })
+  check('a gym day never trains one lift twice', dup[0].primary.id === G && dup[1].status === 'duplicate')
+
+  const plan = structuredClone(DEFAULT_GYM_PLAN)
+  const everything = Object.fromEntries(GYM_EQUIPMENT.map((e) => [e.id, true]))
+  const ring = (sessions, owned) => weekProgress({ plan, sessions, loc: 'gym', today: TODAY, resolveDay: (day) => resolveGymDay(day, { gym: gymOf(sessions), owned }) })
+  check('gym ring: no equipment yet = no ring', ring([], {}).fraction === null)
+  check('gym ring: 3 days × 6 slots to do with everything owned', ring([], everything).total === 18)
+  const monday = GS(MON, [lift('leg-press', 90, [8, 8, 8], 'right', 'lb', 0), lift('chest-press', 40, [10, 10, 10], 'right', 'lb', 1)], { planDay: 'gA' })
+  const r2 = ring([monday], everything)
+  check('gym ring counts gym sessions this week', r2.logged === 2 && r2.sessionsDone === 1 && r2.remaining[0].dayId === 'gB')
+  check('home sessions don’t fill the gym ring', ring([S(MON, [timed('push-full-pushup', 60, 'right', true, 0)], { planDay: 'gA' })], everything).logged === 0)
+}
+
+group('Stamina finisher')
+{
+  const RW = 'rower-intervals'
+  const ROW = LIFT_BY_ID.get(RW)
+  const start = liftRx(ROW, evOf(RW, []), {})
+  check('starts at 6 × 20 s on / 60 s off', start.kind === 'cardio' && start.rounds === 6 && start.workSec === 20 && start.restSec === 60)
+  check('a completed session adds a round', evOf(RW, weekly([cardio(RW, 6, 20, 60)])).next.rounds === 7)
+  check('hard or unfinished repeats it', evOf(RW, weekly([cardio(RW, 6, 20, 60, 'hard')])).next.rounds === 6
+    && evOf(RW, weekly([cardio(RW, 6, 20, 60, 'right', false)])).next.rounds === 6)
+  const at10 = evOf(RW, weekly([cardio(RW, 10, 20, 60)])).next
+  check('at 10 rounds, work rises and rest falls', at10.rounds === 10 && at10.workSec === 25 && at10.restSec === 50)
+  const cap = evOf(RW, weekly([cardio(RW, 10, 30, 40)]))
+  check('work caps at 30 s and rest bottoms at 30 s', cap.next.workSec === 30 && cap.next.restSec === 30 && cap.maxed)
+  check('a deload finisher halves the rounds', liftRx(ROW, { next: { rounds: 9, workSec: 20, restSec: 60 } }, { deload: true }).rounds === 5)
+  check('finisher entries earn XP', xpLedger(derive(section(weekly([cardio(RW, 6, 20, 60)])))).entries.some((e) => e.lift === RW && e.xp > 0))
+}
+
+group('Deload suggestions')
+{
+  const weeksBack = (n, make) => Array.from({ length: n }, (_, i) => GS(addDays(MON, -7 * (i + 1)), make(i)))
+  const plain = () => [lift('leg-press', 90, [8, 8, 8])]
+  const status = (sessions, deloads = []) => deloadStatus({ sessions, deloads, gym: gymOf(sessions, { deloads }), today: TODAY })
+  const five = status(weeksBack(5, plain))
+  check('5 gym weeks: nothing yet', five.weeks === 5 && !five.due)
+  const sixCalm = status(weeksBack(6, () => [lift('leg-press', 90 + 0, [8, 8, 8])]))
+  check('6 calm weeks: not yet', sixCalm.weeks === 6 && !sixCalm.due)
+  const eight = status(weeksBack(8, plain))
+  check('8 gym weeks: always suggested', eight.due && eight.reason === 'scheduled')
+  // Leg curl gains a rep a week (no stall); last week adds two hard one-offs.
+  const tired = status(weeksBack(6, (i) => [
+    lift('leg-curl', 40, [15 - i, 15 - i, 15 - i]),
+    ...(i === 0 ? [lift('chest-press', 40, [10, 10, 10], 'hard'), lift('db-rdl', 20, [10, 10, 10], 'hard')] : []),
+  ]))
+  check('6 weeks + a third of last week rated hard: suggested', tired.due && tired.reason === 'tired' && near(tired.hardShare, 2 / 3) && tired.stalled.length === 0)
+  const stuck = (i) => [lift('leg-press', 90, [8, 8, 8]), lift('db-rdl', 20, [10, 10, 10])]
+  const stalled = status(weeksBack(6, stuck))
+  check('6 weeks + 2 lifts stalling: suggested', stalled.due && stalled.reason === 'stalled' && stalled.stalled.length >= 2)
+  const skip = status(weeksBack(8, plain), [{ week: MON, action: 'skipped' }])
+  check('skipping silences it for this week only', !skip.due && skip.skipped)
+  check('…it asks again next week', deloadStatus({ sessions: weeksBack(8, plain), deloads: [{ week: MON, action: 'skipped' }], gym: gymOf([]), today: addDays(TODAY, 7) }).due)
+  const taken = status(weeksBack(8, plain), [{ week: MON, action: 'taken' }])
+  check('taking it makes this week a deload week', taken.active && !taken.due)
+  const sinceLast = status(weeksBack(8, plain), [{ week: addDays(MON, -21), action: 'taken' }])
+  check('weeks count from the last deload taken', sinceLast.weeks === 2 && !sinceLast.due)
+  check('weeks without a gym session don’t count', status([GS(addDays(MON, -7), plain()), GS(addDays(MON, -35), plain())]).weeks === 2)
+}
+
+group('Weekly cap and rest days')
+{
+  const plans = { home: structuredClone(DEFAULT_HOME_PLAN), gym: structuredClone(DEFAULT_GYM_PLAN) }
+  const ok = planLoad(plans)
+  check('default plan: 2 home + 3 gym = 5, within the cap', ok.total === 5 && ok.cap === 5 && ok.warnings.length === 0 && ok.sharedDays === 0)
+  const over = planLoad({ ...plans, home: { ...plans.home, perWeek: 3 } })
+  check('3 home + 3 gym exceeds the cap; one home day must share', over.warnings.some((w) => w.code === 'over-cap') && over.sharedDays === 1)
+  check('6 gym days can’t leave 2 rest days', planLoad({ ...plans, gym: { ...plans.gym, perWeek: 6 } }).warnings.some((w) => w.code === 'too-many-days'))
+  check('a plan with no days asks for nothing', planLoad({ home: { perWeek: 3, days: [] }, gym: plans.gym }).total === 3)
+  check('cap and rest days are tunable', planLoad(plans, { cap: 4 }).warnings.some((w) => w.code === 'over-cap')
+    && planLoad(plans, { minRestDays: 3 }).sharedDays === 1)
+
+  const at = (day, loc) => ({ ...S(day, []), loc })
+  // Week of MON (Mon 30 Nov) – TODAY is Saturday.
+  const week = [at(MON, 'home'), at(MON, 'gym'), at(addDays(MON, 1), 'gym'), at(addDays(MON, 3), 'gym'), at(addDays(MON, 4), 'home')]
+  const w = weekLoad({ sessions: week, plans, today: TODAY })
+  check('home + gym on one day = 2 sessions, 1 training day', w.done === 5 && w.trainingDays.length === 4)
+  check('rest so far and rest still possible', w.restSoFar === 1 && w.maxRestLeft === 3 && w.warnings.length === 0)
+  check('placement sessions never count', weekLoad({ sessions: [...week, placement(TODAY, ['hb-crow'])], plans, today: TODAY }).done === 5)
+  check('a sixth session warns about the cap', startWarnings({ sessions: week, today: TODAY }).some((x) => x.code === 'over-cap'))
+  const fiveDays = [0, 1, 2, 3, 4].map((n) => at(addDays(MON, n), n % 2 ? 'home' : 'gym'))
+  check('training a sixth day warns about rest days', startWarnings({ sessions: fiveDays.slice(0, 4).concat(at(addDays(MON, 4), 'gym')), today: TODAY, cap: 9 }).some((x) => x.code === 'rest-days'))
+  check('sharing a day already trained doesn’t cost a rest day',
+    !startWarnings({ sessions: [at(TODAY, 'home')], today: TODAY }).some((x) => x.code === 'rest-days'))
+  const squeeze = weekLoad({
+    sessions: [at(MON, 'gym'), at(addDays(MON, 1), 'home'), at(addDays(MON, 2), 'gym'), at(addDays(MON, 3), 'gym')],
+    plans: { ...plans, home: { ...plans.home, perWeek: 3 } },
+    today: addDays(MON, 4),
+  })
+  check('the rest of the plan squeezing out rest days is flagged', squeeze.warnings.some((x) => x.code === 'rest-squeeze') && squeeze.maxRestLeft === 1)
+  check('…and so is a plan that runs over the cap this week', squeeze.warnings.some((x) => x.code === 'plan-over-cap'))
+  check('last week’s sessions don’t count', weekLoad({ sessions: [at(addDays(MON, -1), 'gym')], plans, today: TODAY }).done === 0)
+}
+
+group('Body weight')
+{
+  const w1 = bodyWithWeight([], { day: MON, value: 150, unit: 'lb' })
+  const w2 = bodyWithWeight(w1, { day: TODAY, value: 151.24, unit: 'lb' })
+  check('one entry per week: a second entry replaces the first', w2.length === 1 && w2[0].value === 151.2 && w2[0].day === TODAY)
+  check('different weeks are kept, oldest first', bodyWithWeight(w2, { day: addDays(MON, -7), value: 149, unit: 'lb' })[0].value === 149)
+  check('implausible weights are rejected', !validWeight(5, 'lb') && !validWeight(NaN, 'kg') && validWeight(68, 'kg') && !validWeight(1000, 'lb'))
+  const clean = bodySanitize({ weights: [{ day: MON, value: 150, unit: 'lb' }, { day: TODAY, value: 151, unit: 'stone' }, { day: 'x', value: 150 }, { day: d(0), value: 3 }] })
+  check('sanitize drops junk and keeps one per week', clean.weights.length === 1 && clean.weights[0].day === TODAY && clean.weights[0].unit === 'lb')
+  check('the body section is new in v3', bodyLoad({ body: { weights: [{ day: MON, value: 150, unit: 'lb' }] } }, 2).weights.length === 0
+    && bodyLoad({ body: { weights: [{ day: MON, value: 150, unit: 'lb' }] } }, 3).weights.length === 1)
+  const series = [4, 3, 2, 1, 0].map((k, i) => ({ day: addDays(MON, -7 * k), value: 150 + 0.5 * i, unit: 'lb' }))
+  const t = weightTrend(series, 'lb', TODAY)
+  check('trend: 4-week change and weekly rate', t.change4w === 2 && near(t.perWeek, 0.5) && t.loggedThisWeek && t.points.length === 5)
+  const tk = weightTrend(series, 'kg', TODAY)
+  check('trend converts to the display unit', Math.abs(tk.latest.value - 68.9) < 0.06)
+  check('one entry: no rate yet', weightTrend(series.slice(-1), 'lb', TODAY).perWeek === null && weightTrend(series.slice(-1), 'lb', TODAY).change4w === null)
+  check('nothing this week is reported', !weightTrend(series.slice(0, 4), 'lb', TODAY).loggedThisWeek)
+  check('the graph window is 26 weeks', weightTrend([{ day: addDays(MON, -7 * 30), value: 150, unit: 'lb' }, ...series], 'lb', TODAY).points.length === 5)
+}
+
+// ===========================================================================
 group('Storage and migration')
 const storage = await import('../js/storage.js')
+const transferRoundTrip = (state) => storage.migrate(JSON.parse(JSON.stringify(state)), TODAY)
 {
   localStorage.removeItem(STATE_KEY)
   const fresh = storage.load(TODAY)
-  check('empty storage gives v2 defaults', fresh.schemaVersion === 2 && fresh.settings.units === 'lb')
+  check('empty storage gives current defaults', fresh.schemaVersion === storage.SCHEMA_VERSION && storage.SCHEMA_VERSION === 3 && fresh.settings.units === 'lb')
   check('defaults seed the placement tests', fresh.training.sessions.length === 1 && fresh.training.sessions[0].entries.length === SEED_PLACEMENTS.length)
   check('first run is reported as empty', storage.loadStatus() === 'empty')
-  check('defaults hold the default home plan', fresh.training.plans.home.days.length === 3 && fresh.training.plans.home.perWeek === 3)
+  check('defaults hold the default home plan (2 a week)', fresh.training.plans.home.days.length === 3 && fresh.training.plans.home.perWeek === 2)
+  check('defaults hold the A/B/C gym plan (3 a week) and the body tracker',
+    fresh.training.plans.gym.days.map((x) => x.id).join() === 'gA,gB,gC' && fresh.training.plans.gym.perWeek === 3 && Array.isArray(fresh.body?.weights))
 
   localStorage.setItem(STATE_KEY, JSON.stringify({
     schemaVersion: 1,
@@ -465,7 +781,7 @@ const storage = await import('../js/storage.js')
     v1d.mastered.has('pull-dead-hang') && v1d.tested.get('pull-dead-hang') === '2026-11-01' && v1d.mastered.has('legs-split-squat'))
   check('v1 → v2: practicing statuses are dropped', !v1d.mastered.has('core-hollow-hold') && (v1d.evals.get('core-hollow-hold').attempts === 0))
   check('v1 → v2: seeds added too', SEED_PLACEMENTS.every((id) => v1d.mastered.has(id)))
-  check('v1 → v2: settings kept', v1.settings.category === 'pull' && v1.schemaVersion === 2 && !('skills' in v1))
+  check('v1 → v2: settings kept', v1.settings.category === 'pull' && v1.schemaVersion === storage.SCHEMA_VERSION && !('skills' in v1))
   check('missing schemaVersion is read as v1',
     derive(storage.migrate({ skills: { 'legs-squat': { status: 'mastered' } } }, TODAY).training).tested.has('legs-squat'))
 
@@ -476,7 +792,7 @@ const storage = await import('../js/storage.js')
   storage.save(state)
   const back = storage.load(TODAY)
   const entry = back.training.sessions[1]?.entries[0]
-  check('v2 round trip keeps settings, equipment and the log',
+  check('round trip keeps settings, equipment and the log',
     back.settings.units === 'kg' && back.training.equipment.home['pullup-bar'] === true
       && entry?.durationSec === 61 && entry.rating === 'easy' && entry.slot === 0)
   storage.save(back)
@@ -501,14 +817,70 @@ const storage = await import('../js/storage.js')
   check('junk entries are dropped, bad numbers cleared',
     junk.training.sessions[0].entries.length === 1 && junk.training.sessions[0].entries[0].durationSec === null)
   check('only true equipment flags survive', JSON.stringify(junk.training.equipment.home) === '{"rings":true}')
-  check('bad plan values fall back', junk.training.plans.home.perWeek === 3 && junk.training.plans.home.days[0].slots.length === 1)
+  check('bad plan values fall back', junk.training.plans.home.perWeek === DEFAULT_HOME_PLAN.perWeek && junk.training.plans.home.days[0].slots.length === 1)
   check('unknown units fall back to lb', junk.settings.units === 'lb')
 
   localStorage.setItem(STATE_KEY, '{not json')
   check('corrupt json falls back to defaults', storage.load(TODAY).training.sessions.length === 1)
   check('corrupt data is reported, so it isn’t overwritten on start', storage.loadStatus() === 'corrupt')
-  check('a future schema never throws', storage.migrate({ schemaVersion: 99, training: 'what' }, TODAY).schemaVersion === 2)
-  check('garbage roots give defaults', storage.migrate([1, 2], TODAY).training.sessions.length === 1 && storage.migrate(null).schemaVersion === 2)
+  check('a future schema never throws', storage.migrate({ schemaVersion: 99, training: 'what' }, TODAY).schemaVersion === storage.SCHEMA_VERSION)
+  check('garbage roots give defaults', storage.migrate([1, 2], TODAY).training.sessions.length === 1 && storage.migrate(null).schemaVersion === storage.SCHEMA_VERSION)
+
+  // v2 → v3 (Phase 2b)
+  const v2 = {
+    schemaVersion: 2,
+    settings: { units: 'kg' },
+    training: {
+      equipment: { home: { 'pullup-bar': true }, gym: {} },
+      plans: { home: { ...structuredClone(DEFAULT_HOME_PLAN), perWeek: 3 }, gym: { perWeek: 0, days: [] } },
+      sessions: [
+        S(d(1), [timed('push-full-pushup', 61, 'easy', true, 0)], { planDay: 'd1' }),
+        GS(d(2), [{ id: 'old', exercise: 'goblet-squat', mode: 'lift', sets: [{ reps: 8, weight: 20 }, { reps: 7, weight: 25 }] }]),
+      ],
+      activeTimer: null,
+    },
+  }
+  const up = storage.migrate(v2, TODAY)
+  check('v2 → v3: the empty gym plan becomes A/B/C', up.training.plans.gym.days.map((x) => x.id).join() === 'gA,gB,gC' && up.training.plans.gym.perWeek === 3)
+  check('v2 → v3: home drops from the old default 3 to 2 a week', up.training.plans.home.perWeek === 2)
+  const four = structuredClone(v2)
+  four.training.plans.home.perWeek = 4
+  four.training.plans.gym = { perWeek: 2, days: [{ id: 'mine', name: 'Mine', slots: [{ line: 'g-squat' }] }] }
+  const upFour = storage.migrate(four, TODAY)
+  check('v2 → v3: a home plan the user changed is kept, and so is a gym plan', upFour.training.plans.home.perWeek === 4 && upFour.training.plans.gym.days[0].id === 'mine')
+  const oldLift = up.training.sessions[1].entries[0]
+  check('v2 → v3: the placeholder lift shape becomes one weight + reps per set',
+    oldLift.weight === 20 && oldLift.reps.join() === '8,7' && oldLift.unit === 'lb' && !('sets' in oldLift))
+  check('v2 → v3: new parts start empty; the log, equipment and settings are kept',
+    JSON.stringify(up.training.lifts) === '{}' && up.training.deloads.length === 0 && up.body.weights.length === 0
+      && up.training.sessions[0].entries[0].durationSec === 61 && up.training.equipment.home['pullup-bar'] && up.settings.units === 'kg')
+  const v3junk = storage.migrate({
+    schemaVersion: 3,
+    training: {
+      plans: { gym: { perWeek: 3, days: [{ id: 'g', slots: [{ line: 'g-core-carry', alt: 'g-core-carry' }, { line: 'g-core-carry', alt: 'g-core-rollout', swapped: 'yes' }] }] } },
+      sessions: [GS(TODAY, [
+        { exercise: 'db-bench-press', mode: 'lift', weight: -5, unit: 'stone', reps: ['a', 5, -1, 6] },
+        { exercise: 'hanging-knee-raise', mode: 'lift', weight: null, unit: 'kg', reps: [12] },
+        { exercise: 'rower-intervals', mode: 'cardio', completed: true, rounds: 7, workSec: 20, restSec: 'x' },
+      ])],
+      lifts: { 'db-bench-press': { start: 25, unit: 'lb' }, junk: 'x', empty: {} },
+      deloads: [{ week: MON, action: 'skipped' }, { week: MON, action: 'taken' }, { week: 'x', action: 'taken' }, { week: MON, action: 'maybe' }],
+    },
+    body: { weights: 'lots' },
+  }, TODAY)
+  const [jl, jb, jc] = v3junk.training.sessions[0].entries
+  check('lift entries: bad weights cleared, units default to lb, junk reps dropped', jl.weight === null && jl.unit === 'lb' && jl.reps.join() === '5,6')
+  check('bodyweight lift entries keep a null weight', jb.weight === null && jb.unit === 'kg' && jb.reps.join() === '12')
+  check('cardio entries keep good numbers and clear bad ones', jc.rounds === 7 && jc.workSec === 20 && jc.restSec === null && jc.completed)
+  const [s0, s1] = v3junk.training.plans.gym.days[0].slots
+  check('slot alternatives: a self-reference is dropped, swapped is a boolean', !('alt' in s0) && s1.alt === 'g-core-rollout' && s1.swapped === false)
+  check('lift overrides: junk dropped, missing increment is null',
+    Object.keys(v3junk.training.lifts).join() === 'db-bench-press' && v3junk.training.lifts['db-bench-press'].increment === null)
+  check('deload decisions: one per week, junk dropped', v3junk.training.deloads.length === 1 && v3junk.training.deloads[0].action === 'taken')
+  check('a junk body section gives an empty list', Array.isArray(v3junk.body.weights) && v3junk.body.weights.length === 0)
+  const withBody = storage.defaultState(TODAY)
+  withBody.body.weights = [{ day: MON, value: 150, unit: 'lb' }]
+  check('export/import carries the body section', transferRoundTrip(withBody).body.weights[0].value === 150)
 }
 
 group('Data safety on load')
@@ -530,11 +902,17 @@ group('Data safety on load')
   storage.save(storage.defaultState(TODAY))
   storage.load(TODAY)
   check('current data makes no copy and isn’t locked', storage.loadStatus() === 'current' && !storage.isLocked() && storage.preMigrationCopies().length === 1)
+  clearAppKeys()
+  const v2raw = JSON.stringify({ schemaVersion: 2, settings: { units: 'lb' }, training: { sessions: [], plans: { gym: { perWeek: 0, days: [] } } } })
+  localStorage.setItem(STATE_KEY, v2raw)
+  const fromV2 = storage.load(TODAY)
+  check('v2 data is kept under its own key before the v3 upgrade',
+    localStorage.getItem(storage.preMigrationKey(2)) === v2raw && storage.loadStatus() === 'migrated' && fromV2.training.plans.gym.days.length === 3)
 
   clearAppKeys()
   localStorage.setItem(STATE_KEY, v1raw)
   const failed = storage.load(TODAY, () => { throw new Error('synthetic migration bug') })
-  check('a migration that throws doesn’t throw out of load', failed.schemaVersion === 2 && storage.loadStatus() === 'migration-failed')
+  check('a migration that throws doesn’t throw out of load', failed.schemaVersion === storage.SCHEMA_VERSION && storage.loadStatus() === 'migration-failed')
   check('…its error is kept for the error screen', storage.loadError()?.message === 'synthetic migration bug')
   check('…storage is locked: save refuses and the original is untouched',
     storage.isLocked() && storage.save(failed) === false && localStorage.getItem(STATE_KEY) === v1raw)
@@ -574,7 +952,7 @@ const transfer = await import('../js/transfer.js')
   check('a v1 export is migrated on import', old.ok && old.fromVersion === 1 && derive(old.state.training).tested.has('legs-squat'))
   check('invalid JSON is rejected', !transfer.parseImport('{oops', TODAY).ok)
   check('another app’s file is rejected', !transfer.parseImport(JSON.stringify({ app: 'other', state }), TODAY).ok)
-  check('a newer schema is rejected', !transfer.parseImport(JSON.stringify({ ...state, schemaVersion: 3 }), TODAY).ok)
+  check('a newer schema is rejected', !transfer.parseImport(JSON.stringify({ ...state, schemaVersion: storage.SCHEMA_VERSION + 1 }), TODAY).ok)
   check('arrays and empty objects are rejected',
     !transfer.parseImport('[]', TODAY).ok && !transfer.parseImport('{}', TODAY).ok && !transfer.parseImport('{"schemaVersion":2}', TODAY).ok)
 }
@@ -617,7 +995,7 @@ group('State actions')
   localStorage.setItem(STATE_KEY, JSON.stringify({ schemaVersion: 1, skills: { 'legs-squat': { status: 'mastered', updated: '2026-11-01' } }, settings: {} }))
   localStorage.removeItem(BACKUP_KEY)
   const st = await import('../js/state.js')
-  check('a migration is saved on start-up', JSON.parse(localStorage.getItem(STATE_KEY)).schemaVersion === 2)
+  check('a migration is saved on start-up', JSON.parse(localStorage.getItem(STATE_KEY)).schemaVersion === storage.SCHEMA_VERSION)
   check('…after the original was kept', JSON.parse(localStorage.getItem(storage.preMigrationKey(1))).schemaVersion === 1)
   check('a clean start reports no problem', st.startupProblem() === null)
   st.resetAll(TODAY)
@@ -656,6 +1034,41 @@ group('State actions')
   check('hold progress survives a reload', storage.load(TODAY).training.activeTimer.holds.join() === '30')
   st.cancelExercise()
   check('cancelling logs nothing', st.getTraining().activeTimer === null && !st.getTraining().sessions.find((s) => s.id === sid2).entries.some((e) => e.exercise === 'core-hollow-hold'))
+  st.toggleSlotSwap('gym', 'gC', 4)
+  check('the swap toggle persists', storage.load(TODAY).training.plans.gym.days[2].slots[4].swapped === true)
+  st.toggleSlotSwap('gym', 'gC', 4)
+  check('…and toggles back', st.getTraining().plans.gym.days[2].slots[4].swapped === false)
+  st.toggleSlotSwap('gym', 'gA', 0)
+  check('slots without an alternative ignore the toggle', !('swapped' in st.getTraining().plans.gym.days[0].slots[0]))
+  st.setLiftOverride('db-bench-press', { start: 30 }, 'lb')
+  check('a start weight override persists and is used', storage.load(TODAY).training.lifts['db-bench-press'].start === 30
+    && liftRx(LIFT_BY_ID.get('db-bench-press'), null, { unit: 'lb', overrides: st.getTraining().lifts }).weight === 30)
+  st.setLiftOverride('db-bench-press', {})
+  check('…and clears back to the default', !('db-bench-press' in st.getTraining().lifts))
+  st.decideDeload('skipped', TODAY)
+  st.decideDeload('taken', TODAY)
+  check('one deload decision per week, the latest wins', st.getTraining().deloads.length === 1
+    && st.getTraining().deloads[0].action === 'taken' && st.getTraining().deloads[0].week === MON)
+  check('body weight: implausible values are refused', st.logBodyWeight(2, 'lb', TODAY) === false)
+  st.logBodyWeight(150, 'lb', MON)
+  st.logBodyWeight(151, 'lb', TODAY)
+  check('body weight: one per week, persisted', storage.load(TODAY).body.weights.length === 1 && st.bodyWeightThisWeek(TODAY).value === 151)
+  const gsid = st.startSession('gym', 'gA', TODAY)
+  st.beginExercise({ sessionId: gsid, slot: 1, exercise: 'db-bench-press', mode: 'lift', weight: 20, unit: 'lb' }, 1000)
+  st.logSet(10, 90, 5000)
+  st.logSet(9, 90, 100000)
+  const lt = st.getTraining().activeTimer
+  check('sets are recorded with a rest countdown', lt.reps.join() === '10,9' && restRemaining(lt, 130000) === 60 && restRemaining(lt, 195000) === 0)
+  check('the lift in progress survives a reload', storage.load(TODAY).training.activeTimer.reps.join() === '10,9' && storage.load(TODAY).training.activeTimer.weight === 20)
+  st.setActiveWeight(25)
+  st.undoSet()
+  check('weight can change and a set can be undone', st.getTraining().activeTimer.weight === 25 && st.getTraining().activeTimer.reps.join() === '10' && restRemaining(st.getTraining().activeTimer) === 0)
+  st.logSet(9, 90, 200000)
+  st.skipRest()
+  check('rest can be skipped', restRemaining(st.getTraining().activeTimer, 200001) === 0)
+  st.addEntry(gsid, lift('db-bench-press', 25, [10, 9, 8], 'right', 'lb', 1))
+  check('saving a lift finishes it and it is evaluated', st.getTraining().activeTimer === null && st.getDerived().gym.evals.get('db-bench-press').sessions === 1)
+  check('the lift entry persists in its v3 shape', storage.load(TODAY).training.sessions.find((s) => s.id === gsid).entries[0].reps.join() === '10,9,8')
   const before = st.getTraining().sessions.length
   st.importState(storage.defaultState(TODAY))
   check('import replaces state', st.getTraining().sessions.length === 1)

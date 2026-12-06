@@ -4,6 +4,7 @@
 
 import { LOCATIONS } from '../data/equipment.js'
 import { resolveDay } from '../plan.js'
+import { resolveGymDay } from '../gym-plan.js'
 import { weekProgress } from '../week.js'
 import { button, el, formatRx, shortDay } from './dom.js'
 import { prescription } from '../progression.js'
@@ -52,13 +53,16 @@ function ring(progress) {
 
 function weekFor(ctx, loc) {
   const plan = ctx.training.plans[loc]
-  const resolveCtx = { derived: ctx.derived, owned: ctx.training.equipment[loc] ?? {}, today: ctx.today }
+  const owned = ctx.training.equipment[loc] ?? {}
+  const resolve = loc === 'gym'
+    ? (day) => resolveGymDay(day, { gym: ctx.derived.gym, owned })
+    : (day) => resolveDay(day, { derived: ctx.derived, owned, today: ctx.today })
   return weekProgress({
     plan,
     sessions: ctx.training.sessions,
     loc,
     today: ctx.today,
-    resolveDay: (day) => resolveDay(day, resolveCtx),
+    resolveDay: resolve,
   })
 }
 
@@ -132,12 +136,12 @@ export function render(ctx, view) {
     ],
   })
 
-  if (loc === 'gym' && !plan.days.length) {
+  if (loc === 'gym') {
     return el('div', { className: 'view', children: [
       ringCard,
       el('section', { className: 'card', children: [
         el('h2', { text: 'Gym' }),
-        el('p', { className: 'muted', text: 'Gym equipment, lifts and a gym rotation arrive in Phase 2b. Until then this ring stays empty.' }),
+        el('p', { className: 'muted', text: 'The gym rotation (days A, B and C) is set up. Gym equipment, logging and lifts arrive with the next update.' }),
       ] }),
     ] })
   }

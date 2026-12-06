@@ -2,13 +2,17 @@
 // storage or the DOM, and no XP total is ever stored: it is replayed from the
 // log, so retuning a constant re-scores all history consistently.
 //
-// Two sources:
+// Three sources:
 //   per entry   tierXp × ENTRY_XP_SHARE × multiplier (how fast and how it felt)
 //   per skill   a one-time bonus of its tier XP when mastered through
 //               training (not when cleared by a placement test)
+//   gym lifts   lift.xp × ENTRY_XP_SHARE × the same multipliers (target met =
+//               every set at the top of the range), plus a one-time bonus of
+//               lift.xp when the lift unlocks the next one in its line
 
 import { SKILLS, XP_BY_TIER } from './data/skills.js'
 import { SKILL_BY_ID } from './tree.js'
+import { LIFT_BY_ID } from './data/lifts.js'
 import { ENTRY_XP_SHARE, LEVEL_BASE, LEVEL_STEP, XP_MULTIPLIER } from './rules.js'
 
 /** Full XP a skill is worth at mastery: its override, else its tier value. */
@@ -27,6 +31,11 @@ export function outcomeKey({ completed, targetMet, rating }) {
 /** XP for one entry outcome of a skill. */
 export function entryXp(skill, outcome) {
   return skillXp(skill) * ENTRY_XP_SHARE * XP_MULTIPLIER[outcomeKey(outcome)]
+}
+
+/** XP for one gym entry outcome. */
+export function liftEntryXp(lift, outcome) {
+  return (lift.xp ?? 0) * ENTRY_XP_SHARE * XP_MULTIPLIER[outcomeKey(outcome)]
 }
 
 /** True when a skill's training mastery earns its bonus: not already cleared by a test. */
@@ -50,6 +59,16 @@ export function xpLedger(derived) {
     if (earnsBonus(ev, derived.tested.get(id))) {
       bonuses.push({ skill: id, day: ev.trainedOn, xp: skillXp(skill) })
     }
+  }
+  for (const [id, ev] of derived.gym?.evals ?? []) {
+    const lift = LIFT_BY_ID.get(id)
+    if (!lift) continue
+    for (const outcome of ev.outcomes) {
+      entries.push({ id: outcome.id, lift: id, day: outcome.day, key: outcomeKey(outcome), xp: liftEntryXp(lift, outcome) })
+    }
+  }
+  for (const unlock of derived.gym?.unlocks ?? []) {
+    bonuses.push({ lift: unlock.lift, day: unlock.day, xp: LIFT_BY_ID.get(unlock.lift)?.xp ?? 0 })
   }
   const raw = entries.reduce((sum, e) => sum + e.xp, 0) + bonuses.reduce((sum, b) => sum + b.xp, 0)
   return { entries, bonuses, total: Math.round(raw) }
