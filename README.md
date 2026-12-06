@@ -12,8 +12,16 @@ the deployable site.
 ## Status
 
 Phase 1 is done: 62 skills across six categories, prerequisite-gated unlocks,
-XP and levels, and an installable offline shell. Phase 2 (workout logger) is
-next.
+XP and levels, and an installable offline shell. Phase 2a (home training
+engine) is next.
+
+## Goal
+
+Holistic strength and full control of bodyweight, with bouldering (target V10)
+as the main motivator. The plan leans toward pulling strength, lock-offs, core
+tension, shoulder health and antagonist push work, but stays balanced for
+overall strength and mobility. Starting point: no home equipment, 3–4 sessions
+a week of 30–45 minutes, on a schedule that doesn't follow fixed weekdays.
 
 ## Feature roadmap
 
@@ -22,31 +30,47 @@ Each phase is a self-contained, usable app on its own, and ends in a commit.
 **Phase 1 — Skill tree + XP/levels** *(done)*
 A tree of 62 skills across six categories — Push, Pull, Core, Legs, Hand
 Balance and Straight Arm — where each node lists prerequisites and unlocks once
-they're mastered. Hand Balance and Straight Arm are gated behind the basics, so
-they can't be started cold. Marking a skill *Practicing* earns 30% of its XP
-and *Mastered* earns the rest; XP is always derived from those statuses, never
-stored, and drives an overall level. This phase also establishes the state
-shape, the `localStorage` persistence layer, and the PWA shell (manifest +
-service worker) so the app is installable from the start.
+they're mastered. This phase also established the state shape, the
+`localStorage` persistence layer, and the PWA shell (manifest + service worker)
+so the app is installable from the start. Its manual *Practicing*/*Mastered*
+toggles are replaced in Phase 2a.
 
-**Phase 2 — Workout logger**
-Log a session: pick exercises, record sets/reps/hold time, save it. Sessions are
-the real source of XP from here on, and the log gives per-skill history so the
-tree reflects actual training rather than manual ticks.
+**Phase 2a — Home training engine** *(two commits: engine, then UI)*
+- **Weekly goals home page.** Progress rings for what's left this week, with
+  the remaining items listed underneath. Swipe the ring to switch between Home
+  and Gym. No fixed training days.
+- **Flexible rotation.** Build your own day list (Day 1 Pull + Core, Day 2 Push
+  + Legs, …) that rotates regardless of weekday. Tap any exercise for original
+  step-by-step form cues and common mistakes.
+- **Per-exercise timer.** Start when you begin, stop when the prescribed sets
+  are done; the time is saved as a practice entry. Then rate it easy, right or
+  hard.
+- **Repeat until fast.** An exercise stays in the plan until your time drops
+  to 85% of your baseline (your best of the first three attempts) on two
+  sessions in a row rated easy; then the next variation in the tree is mixed
+  in. Holds progress on duration instead. Skill progress comes only from logged
+  practice, plus placement tests to test out of skills you already have.
+- **Slow, tree-focused XP.** Full XP only for fast and well-rated work; slower
+  or harder attempts earn partial XP. XP is always derived from the log.
+- **Equipment gating.** Toggle what you own (pull-up bar, hangboard, rings,
+  bands, parallettes); exercises needing anything else stay hidden. Until
+  there's a bar, pulling uses bodyweight substitutes. Hangboard work follows a
+  conservative fixed protocol with a finger pulley and tendon safety note.
+- **JSON export/import.** Download all data as a file and import it back with
+  validation and migration — the backup story and the way to move phones.
 
-**Phase 3 — Daily streaks with freezes**
-Track consecutive training days. A small, replenishing stock of freezes covers
-rest or missed days without resetting the streak. Needs care around date
-boundaries and the local timezone.
+**Phase 2b — Gym (EoS Fitness)**
+The gym as a second location with its own equipment profile, toggled rather
+than assumed. Lifts log sets × reps × weight (lb by default, kg/lb setting)
+and progress by double progression: add weight once every set hits the top of
+the rep range, otherwise add reps. The speed rule stays bodyweight-only. The
+gym ring on the home page tracks the week's gym sessions.
 
-**Phase 4 — Quests**
-Short, generated goals ("3 sessions this week", "hold a 20s L-sit") that grant
-bonus XP on completion, with daily and weekly rotation.
-
-**Phase 5 — Badges/themes + JSON export/import**
-Badges for milestones, unlockable colour themes, and full export/import of app
-state as a JSON file — the backup story for a localStorage-only app, and the
-way state moves to a new phone.
+**Later**
+- **Daily streaks with freezes.**
+- **Quests** — short daily/weekly goals with bonus XP.
+- **Badges and colour themes.**
+- **Climbing log** — bouldering sessions and grades. No date yet.
 
 ## Running locally
 
@@ -100,5 +124,6 @@ opening the app a second time picks up the update.
 ## Data and backups
 
 Data is kept in `localStorage` for this browser on this device only. Clearing
-Chrome's site data, or uninstalling the app, deletes it. Phase 5 adds JSON
-export as the backup mechanism; until then, treat the data as disposable.
+Chrome's site data, or uninstalling the app, deletes it. Phase 2a adds JSON
+export/import as the backup mechanism; until then, treat the data as
+disposable.

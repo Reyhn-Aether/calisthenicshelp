@@ -37,7 +37,7 @@ convenience.
   can be reasoned about and tested by hand in the console.
 - Render from state: mutate state, persist, then re-render. No ad-hoc DOM
   patching scattered through event handlers.
-- Vanilla CSS with custom properties for the palette, so Phase 5 themes are a
+- Vanilla CSS with custom properties for the palette, so Phase 6 themes are a
   matter of swapping variables. Mobile-first; design for a one-handed portrait
   phone, with tap targets ≥44px.
 - Store dates as local `YYYY-MM-DD` day keys, not UTC timestamps, so streaks
@@ -62,23 +62,96 @@ the next phase's code early.
    `manifest.webmanifest`, `sw.js`, icons), storage + state modules, skill data
    with prerequisites, tree rendering with locked/available/practicing/mastered
    states, XP derived from statuses, level curve, XP/level header.
-2. **Workout logger.** Session entry (exercise, sets, reps or hold seconds),
-   session list/history, XP derived from logged sessions, per-skill history
-   feeding the tree.
-3. **Daily streaks with freezes.** Day-key streak tracking, freeze stock with a
+2. **Phase 2a: home training engine.** Two commits, in this order:
+   - **2a-engine.** Schema v2 and the v1 → v2 migration; data additions
+     (equipment, progression lines, how-to text, default home plan, new skills
+     and categories); pure rules for skill state, progression, XP, weekly
+     goals and plan resolution; JSON export/import logic; selftest checks for
+     all of it. The Phase 1 UI keeps working on top of the new state (manual
+     toggles may go read-only), but no new screens yet.
+   - **2a-UI.** Weekly-goals home page with progress rings (swipe between Home
+     and Gym, with tap dots too) and the week's remaining items; rotation
+     editor; how-to sheet per exercise; per-exercise start/stop timer and the
+     easy/right/hard prompt; hold stopwatch per set; equipment toggles;
+     placement tests ("test out" of any skill); tree with the manual
+     practicing/mastered toggles removed and per-skill history; export/import
+     screen.
+3. **Phase 2b: gym (EoS Fitness).** Gym as a second location with its own
+   equipment profile (toggled, never a fixed list), lift data, sets × reps ×
+   weight logging, double progression, gym rotation, and the gym ring on the
+   home page. Weights in lb by default with a kg/lb setting.
+4. **Daily streaks with freezes.** Day-key streak tracking, freeze stock with a
    replenish rule, streak display, correct behaviour across midnight and over
    multi-day gaps.
-4. **Quests.** Quest templates, daily/weekly rotation and expiry, progress
+5. **Quests.** Quest templates, daily/weekly rotation and expiry, progress
    evaluated from logged sessions, bonus XP on completion.
-5. **Badges/themes + JSON export/import.** Badge definitions and unlock checks,
-   theme switching via CSS variables, export state to a downloaded JSON file and
-   import it back with validation and migration.
+6. **Badges/themes.** Badge definitions and unlock checks, theme switching via
+   CSS variables. (Export/import moved up to Phase 2a.)
+7. **Climbing log.** Later, no date. Bouldering sessions and grades (target
+   V10), feeding the weekly view and, eventually, hangboard scheduling. Nothing
+   is built for it before then; don't stub code for it.
+
+## Training rules (Phase 2)
+
+These are the agreed rules. Every number is a named, tunable constant in one
+place (`js/rules.js` or the data modules), never a literal buried in logic.
+
+- **Skill progress comes only from the log.** Stored: equipment, plans,
+  sessions and their entries. Derived, never stored: skill state
+  (hidden/locked/available/practicing/mastered), XP, level, the next rotation
+  day, weekly ring progress, what each plan slot resolves to.
+- **Placement tests.** A passed `test` entry marks a skill mastered and earns no
+  XP. Passing a test also clears every prerequisite behind it, transitively.
+  v1 `mastered` statuses migrate into passed tests; v1 `practicing` statuses
+  are dropped. On first run, tests are seeded for wall push-up, incline
+  push-up, full push-up, bodyweight squat and plank.
+- **Equipment gating.** A skill's `equip` is a list of alternatives
+  (`[['pullup-bar'], ['rings']]`). Skills whose equipment isn't owned are
+  hidden from the tree and the plan. Until the pull-up bar is on, pulling uses
+  bodyweight substitutes only.
+- **Timed reps (speed rule, bodyweight only).** One timer from start to the end
+  of all prescribed sets. The first 3 completed attempts calibrate; baseline =
+  the fastest of them. Target = 85% of baseline. *Fast* = completed and at or
+  under target. *Mastered* = 2 consecutive attempts that are fast and rated
+  easy. On mastery the slot moves to the next variation in its line and the old
+  one stays as a back-off finisher until the new one has 3 completed attempts.
+  Two failed (not completed) attempts in a row bring the previous variation
+  back as a back-off.
+- **Holds progress on duration, not speed.** Prescribed seconds per set =
+  min(goal, worst set last time + 5s). Mastered = every set at the goal and
+  rated easy, twice in a row.
+- **Hangboard: fixed conservative protocol, no speed rule.** Staged repeaters,
+  open hand only; at most 2 sessions a week, 48h apart; a stage advances only
+  after 6 completed sessions over at least 3 weeks with none rated hard and no
+  pain flag; a pain flag drops a stage and hides finger work for 7 days. The UI
+  always shows the pulley/tendon safety note.
+- **XP is slow and replayed from the log in date order.** Per entry:
+  `tierXp × 0.1 × multiplier` — fast/target met + easy 1.0, + right 0.75;
+  not fast (including calibration) + easy/right 0.5; hard 0.35; not completed
+  0.15; placement test 0. Mastering a skill through training adds a one-time
+  bonus of its tier XP. Level L costs `300 + 100·(L − 1)`. Keep leveling slow;
+  tree progress is the main reward.
+- **Weekly goals.** Weeks run Monday–Sunday in local day keys. Rotations are
+  ordered day lists, not weekdays; the next day is the one after the most
+  recent session's plan day, per location. Ring = slots logged this week ÷
+  (logged + still to do), where still to do = the open session's unlogged slots
+  plus the slots of the next `perWeek − sessions this week` rotation days.
+- **Gym lifts (2b): double progression.** If every working set reached the top
+  of the rep range, add weight and reset to the bottom of the range; otherwise
+  keep the weight and add reps. Increments are per lift in the data.
+- **Plan priorities.** The default home plan weights pulling, lock-offs, core
+  tension, shoulder health and antagonist push work, while keeping legs and
+  mobility in the rotation. The user edits the rotation; the engine fills
+  slots.
+- **How-to text is original.** Step-by-step cues and common mistakes are
+  written for this app. Never copy text or video from other apps or sites.
 
 ## Commits
 
 One commit per phase, with a message naming the phase and what landed, e.g.
-`Phase 1: skill tree, XP/levels and PWA shell`. Commit only when the phase works
-in the browser.
+`Phase 1: skill tree, XP/levels and PWA shell`. Exceptions: Phase 2a is two
+commits (`Phase 2a-engine: …`, then `Phase 2a-UI: …`), and roadmap or doc
+changes go in their own commit. Commit only when the app works in the browser.
 
 ## Checking work
 
