@@ -18,13 +18,14 @@ export function loggedSlots(session) {
  * @param args.sessions all stored sessions
  * @param args.loc      'home' | 'gym'
  * @param args.today    day key
- * @param args.doable   optional (slot) => boolean; slots that resolve to
- *                      nothing trainable (no equipment, resting) are left out
+ * @param args.resolveDay optional (day) => resolutions (plan.resolveDay);
+ *                      slots that resolve to nothing trainable (no equipment,
+ *                      resting, a duplicate of an earlier slot) are left out
  * @returns {{ weekStart, weekEnd, perWeek, sessionsDone, logged, remaining, total, fraction }}
- *   remaining: [{ dayId, dayName, slotIndex, slot, sessionId }] in the order they come up
+ *   remaining: [{ dayId, dayName, slotIndex, slot, sessionId, resolution }] in the order they come up
  *   fraction: 0..1, or null when there is nothing to do and nothing done
  */
-export function weekProgress({ plan, sessions, loc, today, doable = () => true }) {
+export function weekProgress({ plan, sessions, loc, today, resolveDay = null }) {
   const weekStart = weekStartKey(today, WEEK_START)
   const weekEnd = addDays(weekStart, 6)
   const thisWeek = sessionsAt(sessions, loc).filter((s) => s.day >= weekStart && s.day <= weekEnd)
@@ -32,9 +33,12 @@ export function weekProgress({ plan, sessions, loc, today, doable = () => true }
 
   const remaining = []
   const push = (day, sessionId, skip = new Set()) => {
+    const resolved = resolveDay ? resolveDay(day) : null
     day.slots.forEach((slot, slotIndex) => {
-      if (skip.has(slotIndex) || !doable(slot)) return
-      remaining.push({ dayId: day.id, dayName: day.name, slotIndex, slot, sessionId })
+      if (skip.has(slotIndex)) return
+      const resolution = resolved ? resolved[slotIndex] : null
+      if (resolved && !resolution?.primary) return
+      remaining.push({ dayId: day.id, dayName: day.name, slotIndex, slot, sessionId, resolution })
     })
   }
 

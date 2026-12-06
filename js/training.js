@@ -6,7 +6,10 @@
 //   equipment   { home: { [id]: true }, gym: { [id]: true } }
 //   plans       { home: Plan, gym: Plan }   Plan = { perWeek, days: [{ id, name, slots: [{ line, pin }] }] }
 //   sessions    [{ id, day, loc, kind, planDay, closed, entries: [Entry] }]
-//   activeTimer { sessionId, slot, exercise, startedAt } | null
+//   activeTimer the exercise in progress, so a reload or screen lock keeps it:
+//               { sessionId, slot, exercise, mode, startedAt, stoppedAt, holds } | null
+//               startedAt/stoppedAt are epoch ms (a stopwatch, not a day);
+//               holds are seconds per finished set for hold work.
 //
 // Entry, by mode (every entry has id, exercise, mode; slot and rating optional):
 //   timed  { completed, durationSec, rx: { sets, reps }, repsDone }
@@ -160,10 +163,19 @@ function sanitizeSessions(raw) {
   return sessions
 }
 
+const epoch = (value) => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null)
+
 function sanitizeTimer(raw) {
   if (!isObject(raw) || !str(raw.sessionId) || !str(raw.exercise)) return null
-  if (typeof raw.startedAt !== 'number' || !Number.isFinite(raw.startedAt)) return null
-  return { sessionId: raw.sessionId, slot: count(raw.slot, 50), exercise: raw.exercise, startedAt: raw.startedAt }
+  return {
+    sessionId: raw.sessionId,
+    slot: count(raw.slot, 50),
+    exercise: raw.exercise,
+    mode: MODES.includes(raw.mode) ? raw.mode : 'timed',
+    startedAt: epoch(raw.startedAt),
+    stoppedAt: epoch(raw.stoppedAt),
+    holds: (Array.isArray(raw.holds) ? raw.holds : []).map(seconds).filter((n) => n !== null),
+  }
 }
 
 /** Clean a stored training section. Never throws; missing parts get defaults. */

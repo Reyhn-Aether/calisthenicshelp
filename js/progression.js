@@ -7,12 +7,13 @@
 // facts the planner needs (mastery, baseline/target, next hold time, …).
 
 import { addDays, daysBetween, weekStartKey } from './dates.js'
+import { STAGES } from './data/hangboard.js'
 import { SKILLS } from './data/skills.js'
 import { SKILL_BY_ID, prereqClosure } from './tree.js'
 import {
   CALIBRATION_ATTEMPTS, FINGER_MAX_PER_WEEK, FINGER_MIN_DAYS_ON_STAGE, FINGER_MIN_GAP_DAYS,
   FINGER_PAIN_PAUSE_DAYS, FINGER_SESSIONS_TO_ADVANCE, HOLD_STEP_SECONDS, MASTERY_STREAK,
-  TARGET_SHARE, WEEK_START,
+  REP_STEP, TARGET_SHARE, WEEK_START,
 } from './rules.js'
 
 /** How a skill is logged and progressed: 'timed' | 'reps' | 'hold' | 'hang'. */
@@ -78,30 +79,60 @@ function step(ev, entry, completed, targetMet, masteryHit, streak) {
   return nextStreak
 }
 
+/** Rep work done in one attempt: sets × reps per set (per side for 'each'). */
+function workUnits(sets, reps) {
+  return Math.max(1, sets * reps)
+}
+
+/** Reps per set to prescribe before any history: the ramp start, else the goal. */
+export function startReps(skill) {
+  return skill.goal.startReps ?? skill.goal.reps
+}
+
 /**
- * Speed rule. The first CALIBRATION_ATTEMPTS completed attempts set the
- * baseline (the fastest of them); target = baseline × TARGET_SHARE. An attempt
- * is fast when it is completed at or under the target set by earlier
- * attempts. Mastery: MASTERY_STREAK fast-and-easy attempts in a row.
+ * Speed rule, measured as pace (seconds per rep, rest included) so it stays
+ * fair while a rep ramp raises the count. For a fixed prescription, pace and
+ * time are the same comparison.
+ *
+ * The first CALIBRATION_ATTEMPTS completed attempts set the baseline pace
+ * (the fastest of them); target pace = baseline × TARGET_SHARE. An attempt
+ * is fast when completed at or under the target pace set by earlier attempts.
+ *
+ * Rep ramp (goal.startReps): prescription starts at startReps per set and
+ * gains REP_STEP after each fast-and-easy attempt, up to goal.reps.
+ * Mastery: MASTERY_STREAK fast-and-easy attempts in a row at the goal reps.
+ *
+ * `baseline` and `target` are reported in seconds for the next prescription.
  */
 export function evaluateTimed(skill, entries) {
-  const ev = { ...blankEval(skill), baseline: null, target: null, durations: [] }
+  const { sets: goalSets, reps: goalReps } = skill.goal
+  const ev = { ...blankEval(skill), baselinePace: null, targetPace: null, paces: [], nextReps: startReps(skill) }
   let streak = 0
   for (const entry of entries) {
     const duration = entry.mode === 'timed' ? entry.durationSec : null
     const completed = entry.completed === true
+    const reps = Number.isInteger(entry.rx?.reps) ? entry.rx.reps : ev.nextReps
+    const sets = Number.isInteger(entry.rx?.sets) ? entry.rx.sets : goalSets
     const timed = completed && typeof duration === 'number' && duration > 0
-    const fast = timed && ev.target !== null && duration <= ev.target
-    streak = step(ev, entry, completed, fast, fast && entry.rating === 'easy', streak)
+    const pace = timed ? duration / workUnits(sets, reps) : null
+    const fast = timed && ev.targetPace !== null && pace <= ev.targetPace + 1e-9
+    const fastEasy = fast && entry.rating === 'easy'
+    streak = step(ev, entry, completed, fast, fastEasy && reps >= goalReps, streak)
+    if (fastEasy && reps >= ev.nextReps && ev.nextReps < goalReps) {
+      ev.nextReps = Math.min(goalReps, reps + REP_STEP)
+    }
     if (timed) {
-      ev.durations.push(duration)
-      if (ev.durations.length === CALIBRATION_ATTEMPTS) {
-        ev.baseline = Math.min(...ev.durations)
-        ev.target = Math.round(ev.baseline * TARGET_SHARE * 10) / 10
+      ev.paces.push(pace)
+      if (ev.paces.length === CALIBRATION_ATTEMPTS) {
+        ev.baselinePace = Math.min(...ev.paces)
+        ev.targetPace = ev.baselinePace * TARGET_SHARE
       }
     }
   }
-  ev.calibrating = ev.baseline === null
+  const units = workUnits(goalSets, ev.nextReps)
+  ev.calibrating = ev.baselinePace === null
+  ev.baseline = ev.calibrating ? null : Math.round(ev.baselinePace * units * 10) / 10
+  ev.target = ev.calibrating ? null : Math.round(ev.targetPace * units * 10) / 10
   return ev
 }
 
@@ -221,6 +252,36 @@ export function fingerAvailability(fingers, today) {
     return { ok: false, reason: 'weekly-cap', until: addDays(weekStart, 7) }
   }
   return { ok: true }
+}
+
+/**
+ * What to do next time for a skill, from its evaluation: the numbers the
+ * logger shows and stores as the entry's x.
+ * @returns {{ mode, sets, reps?, seconds?, side?, stage?, target?, baseline?, calibrating?, calibrationLeft?, firstAttempt? }}
+ */
+export function prescription(skill, ev, fingers) {
+  const goal = skill.goal
+  const mode = modeOf(skill)
+  if (mode === 'hang') {
+    const stage = STAGES.find((s) => s.stage === goal.stage)
+    return { mode, stage: goal.stage, protocol: stage, current: fingers?.stage === goal.stage }
+  }
+  if (mode === 'hold') {
+    return { mode, sets: goal.sets, seconds: ev?.prescribed ?? goal.seconds, side: goal.side ?? null, firstAttempt: ev?.firstAttempt ?? true }
+  }
+  const side = goal.type === 'each' ? 'each' : null
+  if (mode === 'reps') return { mode, sets: goal.sets, reps: goal.reps, side }
+  return {
+    mode,
+    sets: goal.sets,
+    reps: ev?.nextReps ?? startReps(skill),
+    goalReps: goal.reps,
+    side,
+    target: ev?.target ?? null,
+    baseline: ev?.baseline ?? null,
+    calibrating: ev?.calibrating ?? true,
+    calibrationLeft: Math.max(0, CALIBRATION_ATTEMPTS - (ev?.paces?.length ?? 0)),
+  }
 }
 
 // ------------------------------------------------------------------ derive ----

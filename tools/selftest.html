@@ -29,9 +29,9 @@ import { DEFAULT_HOME_PLAN, SEED_PLACEMENTS } from '../js/data/default-plan.js'
 import { addDays, dayKey, daysBetween, isDayKey, weekStartKey } from '../js/dates.js'
 import { SKILL_BY_ID, displayState, isUnlocked, missingPrereqs, prereqClosure, buildTree, treeTotals } from '../js/tree.js'
 import { hasEquipment } from '../js/equipment.js'
-import { derive, fingerAvailability, modeOf } from '../js/progression.js'
+import { derive, fingerAvailability, modeOf, prescription } from '../js/progression.js'
 import { entryXp, levelFromXp, outcomeKey, skillXp, totalXp, xpLedger, xpToAdvance } from '../js/xp.js'
-import { frontier, lineSkills, LINE_BY_ID, nextPlanDay, openSession, resolveSlot } from '../js/plan.js'
+import { frontier, lineSkills, LINE_BY_ID, nextPlanDay, openSession, resolveDay, resolveSlot } from '../js/plan.js'
 import { weekProgress } from '../js/week.js'
 import * as training from '../js/training.js'
 import * as R from '../js/rules.js'
@@ -116,7 +116,9 @@ check('tiers are known', SKILLS.every((s) => XP_BY_TIER[s.tier] > 0))
 check('every skill has a cue', SKILLS.every((s) => typeof s.cue === 'string' && s.cue.length > 0))
 check('goals are well formed', SKILLS.every((s) => {
   const g = s.goal
-  if (g.type === 'reps' || g.type === 'each') return g.sets > 0 && g.reps > 0
+  if (g.type === 'reps' || g.type === 'each') {
+    return g.sets > 0 && g.reps > 0 && (g.startReps === undefined || (g.startReps > 0 && g.startReps < g.reps))
+  }
   if (g.type === 'hold') return g.sets > 0 && g.seconds > 0 && (g.side === undefined || g.side === 'each')
   if (g.type === 'hang') return STAGES.some((st) => st.stage === g.stage)
   return false
@@ -185,8 +187,11 @@ group('Placement tests')
   check('hangboard stages can’t be tested out of', !one([placement(d(0), ['fing-repeaters-light'])]).mastered.has('fing-repeaters-light'))
   check('tests earn no XP', totalXp(dv) === 0)
   const seeded = derive(training.defaults(TODAY))
-  check('first run seeds the five placement tests',
-    SEED_PLACEMENTS.every((id) => seeded.mastered.has(id)) && seeded.tested.get('push-full-pushup') === TODAY)
+  check('first run seeds the placement tests',
+    SEED_PLACEMENTS.every((id) => seeded.mastered.has(id)) && seeded.tested.get('push-incline-pushup') === TODAY)
+  check('full push-ups are not seeded: they start as practice', !seeded.mastered.has('push-full-pushup')
+    && displayState(SKILL_BY_ID.get('push-full-pushup'), seeded, {}) === 'available')
+  check('diamond push-ups wait for full push-ups', displayState(SKILL_BY_ID.get('push-diamond-pushup'), seeded, {}) === 'locked')
 }
 
 // ===========================================================================
@@ -196,7 +201,7 @@ group('Speed rule (timed reps)')
   const base = [timed(X, 100), timed(X, 90), timed(X, 110)]
   const cal = one([S(d(0), [base[0]]), S(d(2), [base[1]]), S(d(4), [base[2]])]).evals.get(X)
   check('first three completed attempts calibrate', cal.outcomes.every((o) => !o.targetMet))
-  check('baseline is the fastest of the first three', cal.baseline === 90)
+  check('baseline is the fastest of the first three', near(cal.baseline, 90))
   check('target is 85% of baseline', near(cal.target, 76.5))
 
   const run = (later) => one([S(d(0), [timed(X, 100)]), S(d(2), [timed(X, 90)]), S(d(4), [timed(X, 110)]),
@@ -209,11 +214,39 @@ group('Speed rule (timed reps)')
   check('a "right" rating breaks the streak', !run([timed(X, 76, 'easy'), timed(X, 76, 'right'), timed(X, 76, 'easy')]).mastered)
   check('a failed attempt breaks the streak', !run([timed(X, 76, 'easy'), timed(X, 50, 'easy', false), timed(X, 76, 'easy')]).mastered)
   check('fast but slow-feeling (hard) doesn’t master', !run([timed(X, 70, 'hard'), timed(X, 70, 'hard')]).mastered)
-  check('later fast times don’t move the baseline', run([timed(X, 50, 'easy')]).baseline === 90)
+  check('later fast times don’t move the baseline', near(run([timed(X, 50, 'easy')]).baseline, 90))
   const inc = one([S(d(0), [timed(X, 60, 'right', false)]), S(d(1), [timed(X, 100)]), S(d(2), [timed(X, 90)])]).evals.get(X)
   check('incomplete attempts don’t calibrate', inc.baseline === null && inc.calibrating)
   check('mastery is sticky after a bad day', run([timed(X, 76, 'easy'), timed(X, 70, 'easy'), timed(X, 200, 'hard', false)]).mastered)
   check('fail streak counts trailing failures', run([timed(X, 0, 'hard', false), timed(X, 0, 'hard', false)]).failStreak === 2)
+}
+
+group('Rep ramp (full push-ups 3×10 → 3×15) and pace')
+{
+  const F = 'push-full-pushup'
+  const skill = SKILL_BY_ID.get(F)
+  const at = (reps, sec, rating = 'right', completed = true) =>
+    ({ ...timed(F, sec, rating, completed), rx: { sets: 3, reps } })
+  const ev = (entries) => one(entries.map((e, i) => S(d(i * 2), [e]))).evals.get(F)
+  const cal = [at(10, 120), at(10, 100), at(10, 110)]
+  const fresh = prescription(skill, one([]).evals.get(F))
+  check('a fresh ramp prescribes the start reps', fresh.reps === 10 && fresh.goalReps === 15 && fresh.calibrating && fresh.calibrationLeft === 3)
+  const c = ev(cal)
+  check('calibration doesn’t raise the reps', c.nextReps === 10)
+  check('baseline pace is the fastest per-rep time', near(c.baselinePace, 100 / 30) && near(c.target, 85))
+  check('fast + easy adds a rep per set', ev([...cal, at(10, 85, 'easy')]).nextReps === 11)
+  check('fast + right doesn’t add reps', ev([...cal, at(10, 80, 'right')]).nextReps === 10)
+  check('slow + easy doesn’t add reps', ev([...cal, at(10, 90, 'easy')]).nextReps === 10)
+  check('the target scales with the reps prescribed (pace)', near(ev([...cal, at(10, 85, 'easy')]).target, (100 / 30) * 0.85 * 33))
+  check('a fast attempt below the goal reps is fast but not mastery',
+    (() => { const e = ev([...cal, at(10, 80, 'easy'), at(11, 85, 'easy')]); return e.outcomes[4].targetMet && !e.mastered })())
+  const climb = [...cal, ...[10, 11, 12, 13, 14].map((r) => at(r, r * 3 * 2.5, 'easy'))]
+  check('the ramp stops at the goal', ev(climb).nextReps === 15 && ev([...climb, at(15, 100, 'easy')]).nextReps === 15)
+  check('reaching the goal reps isn’t mastery yet', !ev(climb).mastered)
+  check('two fast + easy at the goal reps masters', ev([...climb, at(15, 110, 'easy'), at(15, 112, 'easy')]).mastered)
+  check('fixed-rep skills behave as plain time', prescription(SKILL_BY_ID.get('push-diamond-pushup'), one([]).evals.get('push-diamond-pushup')).reps === 12)
+  check('hold prescription comes from the hold rule',
+    prescription(SKILL_BY_ID.get('core-hollow-hold'), one([S(d(0), [hold('core-hollow-hold', [20, 22, 25])])]).evals.get('core-hollow-hold')).seconds === 25)
 }
 
 group('Untimed reps')
@@ -324,13 +357,17 @@ group('Plan: slot resolution')
   const ctx = (sessions, owned = {}, today = TODAY) => ({ derived: one(sessions), owned, today })
   const slot = (line) => ({ line, pin: null })
   const ph = resolveSlot(slot('push-horizontal'), ctx([seeds]))
-  check('picks the first unmastered skill in the line', ph.status === 'progress' && ph.primary.id === 'push-diamond-pushup')
-  check('mixes in: previous variation stays as back-off', ph.backoff?.id === 'push-full-pushup')
-  const X = 'push-diamond-pushup'
+  check('picks the first unmastered skill in the line', ph.status === 'progress' && ph.primary.id === 'push-full-pushup')
+  check('mixes in: previous variation stays as back-off', ph.backoff?.id === 'push-incline-pushup')
+  const X = 'push-full-pushup'
   const three = [S(d(1), [timed(X, 100)]), S(d(2), [timed(X, 90)]), S(d(3), [timed(X, 95)])]
   check('back-off drops after 3 completed attempts', resolveSlot(slot('push-horizontal'), ctx([seeds, ...three])).backoff === null)
   const struggling = [...three, S(d(4), [timed(X, 0, 'hard', false)]), S(d(5), [timed(X, 0, 'hard', false)])]
-  check('2 failures in a row bring the back-off back', resolveSlot(slot('push-horizontal'), ctx([seeds, ...struggling])).backoff?.id === 'push-full-pushup')
+  check('2 failures in a row bring the back-off back', resolveSlot(slot('push-horizontal'), ctx([seeds, ...struggling])).backoff?.id === 'push-incline-pushup')
+  const day2 = resolveDay(DEFAULT_HOME_PLAN.days[1], ctx([seeds]))
+  check('a day never trains the same exercise twice: the later slot is marked duplicate',
+    day2[0].primary?.id === 'push-full-pushup' && day2[1].status === 'duplicate' && day2[1].duplicateOf === 0 && !day2[1].primary)
+  check('non-duplicate slots resolve as usual', day2[2].primary?.id === 'legs-split-squat')
   check('no back-off at the start of a line', resolveSlot(slot('pull-horizontal'), ctx([])).backoff === null)
   check('no bar: vertical pull uses the floor substitute', resolveSlot(slot('pull-vertical'), ctx([])).primary.id === 'pull-sliding-pulldown')
   check('with a bar the substitute drops out', resolveSlot(slot('pull-vertical'), ctx([], { 'pullup-bar': true })).primary.id === 'pull-dead-hang')
@@ -392,7 +429,11 @@ group('Weekly goals')
   const done = wk(['d1', 'd2', 'd3'].map((id, i) => S(addDays(MON, i), [0, 1, 2, 3, 4].map(e), { planDay: id })))
   check('target met: nothing left, ring full', done.remaining.length === 0 && done.fraction === 1)
   check('no goal and nothing done = no ring', weekProgress({ plan: { perWeek: 0, days: [] }, sessions: [], loc: 'gym', today: TODAY }).fraction === null)
-  check('slots that can’t be trained are left out', wk([], { doable: (slot) => slot.line !== 'mobility' }).remaining.length === 13)
+  check('slots that can’t be trained are left out',
+    wk([], { resolveDay: (day) => day.slots.map((slot) => ({ primary: slot.line === 'mobility' ? null : { id: slot.line } })) }).remaining.length === 13)
+  const seeded = derive(section([placement(d(0), SEED_PLACEMENTS)]))
+  const real = wk([], { resolveDay: (day) => resolveDay(day, { derived: seeded, owned: {}, today: TODAY }) })
+  check('duplicates don’t count towards the week', real.remaining.every((r) => r.resolution.primary) && real.remaining.length < 15)
 }
 
 // ===========================================================================
@@ -402,7 +443,7 @@ const storage = await import('../js/storage.js')
   localStorage.removeItem(STATE_KEY)
   const fresh = storage.load(TODAY)
   check('empty storage gives v2 defaults', fresh.schemaVersion === 2 && fresh.settings.units === 'lb')
-  check('defaults seed the placement tests', fresh.training.sessions.length === 1 && fresh.training.sessions[0].entries.length === 5)
+  check('defaults seed the placement tests', fresh.training.sessions.length === 1 && fresh.training.sessions[0].entries.length === SEED_PLACEMENTS.length)
   check('first run is reported as empty', storage.loadStatus() === 'empty')
   check('defaults hold the default home plan', fresh.training.plans.home.days.length === 3 && fresh.training.plans.home.perWeek === 3)
 
@@ -496,7 +537,7 @@ group('State actions')
   const st = await import('../js/state.js')
   check('a migration is saved on start-up', JSON.parse(localStorage.getItem(STATE_KEY)).schemaVersion === 2)
   st.resetAll(TODAY)
-  check('reset gives seeded defaults', st.getDerived().mastered.has('push-full-pushup') && st.getTraining().sessions.length === 1)
+  check('reset gives seeded defaults', st.getDerived().mastered.has('push-incline-pushup') && st.getTraining().sessions.length === 1)
   let hits = 0
   const off = st.subscribe(() => { hits += 1 })
   const sid = st.startSession('home', 'd1', TODAY)
@@ -515,9 +556,22 @@ group('State actions')
   check('equipment toggles persist', storage.load(TODAY).training.equipment.home['pullup-bar'] === true)
   st.setEquipment('home', 'pullup-bar', false)
   check('equipment toggles off', !('pullup-bar' in storage.load(TODAY).training.equipment.home))
-  st.startTimer({ sessionId: sid2, slot: 0, exercise: 'legs-squat' }, 1000)
-  check('the running timer is stored', storage.load(TODAY).training.activeTimer?.startedAt === 1000)
-  check('stopping returns elapsed seconds', st.stopTimer(96400) === 95 && st.getTraining().activeTimer === null)
+  st.beginExercise({ sessionId: sid2, slot: 0, exercise: 'push-full-pushup', mode: 'timed' }, 1000)
+  check('a timed exercise starts its clock and is stored', storage.load(TODAY).training.activeTimer?.startedAt === 1000)
+  check('stopping returns elapsed seconds', st.stopClock(96400) === 95)
+  check('the stop time is kept until the result is saved (survives reload)', storage.load(TODAY).training.activeTimer?.stoppedAt === 96400)
+  st.addEntry(sid2, timed('push-full-pushup', 95, 'right', true, 0))
+  check('saving the result finishes the exercise', st.getTraining().activeTimer === null)
+  st.beginExercise({ sessionId: sid2, slot: 1, exercise: 'core-hollow-hold', mode: 'hold' }, 1000)
+  check('a hold waits for each set to start', st.getTraining().activeTimer.startedAt === null)
+  st.startClock(1000); st.stopClock(31000)
+  st.startClock(40000); st.stopClock(65400)
+  check('hold sets are recorded one by one', st.getTraining().activeTimer.holds.join() === '30,25' && !st.getTraining().activeTimer.startedAt)
+  st.undoHoldSet()
+  check('the last hold set can be undone', st.getTraining().activeTimer.holds.join() === '30')
+  check('hold progress survives a reload', storage.load(TODAY).training.activeTimer.holds.join() === '30')
+  st.cancelExercise()
+  check('cancelling logs nothing', st.getTraining().activeTimer === null && !st.getTraining().sessions.find((s) => s.id === sid2).entries.some((e) => e.exercise === 'core-hollow-hold'))
   const before = st.getTraining().sessions.length
   st.importState(storage.defaultState(TODAY))
   check('import replaces state', st.getTraining().sessions.length === 1)

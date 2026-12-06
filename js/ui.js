@@ -1,219 +1,210 @@
-// Rendering and event wiring. Reads state, writes through the state actions,
-// and re-renders whole sections rather than patching nodes in handlers.
+// The UI shell: header, tab bar, the skill sheet and toasts, plus one click
+// and one change router for every view. Views render whole sections from
+// state (and a little transient view state); handlers call state actions and
+// the subscription re-renders. The only DOM patching outside a render is the
+// running clock's text, ticked once a second while an exercise is timed.
 
-import { CATEGORIES } from './data/skills.js'
+import { dayKey } from './dates.js'
+import { SKILLS } from './data/skills.js'
 import { ownedAnywhere } from './equipment.js'
-import { getDerived, getState, getTraining, resetAll, setSetting, subscribe } from './state.js'
+import { getDerived, getState, secondsBetween, setSetting, subscribe } from './state.js'
 import { storageError } from './storage.js'
-import { buildTree, treeTotals } from './tree.js'
-import { levelFromXp, skillXp, totalXp } from './xp.js'
+import { isUnlocked, SKILL_BY_ID } from './tree.js'
+import { levelFromXp, totalXp } from './xp.js'
+import { el, formatDuration } from './ui/dom.js'
+import * as home from './ui/home.js'
+import * as train from './ui/train.js'
+import * as treeView from './ui/tree-view.js'
+import * as settings from './ui/settings.js'
+import * as sheet from './ui/sheet.js'
 
-const ALL = 'all'
+const VIEWS = { home, train, tree: treeView, more: settings }
+const TABS = [
+  { id: 'home', name: 'Week' },
+  { id: 'train', name: 'Train' },
+  { id: 'tree', name: 'Tree' },
+  { id: 'more', name: 'More' },
+]
 
-/** Build an element with class names, text and attributes. */
-function el(tag, { className, text, attrs, children } = {}) {
-  const node = document.createElement(tag)
-  if (className) node.className = className
-  if (text != null) node.textContent = text
-  if (attrs) for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value)
-  if (children) for (const child of children) if (child) node.append(child)
-  return node
-}
-
-/** A skill's standard, as one short line. */
-export function formatGoal(goal) {
-  if (!goal) return ''
-  if (goal.type === 'hang') return `Hangboard protocol, stage ${goal.stage}`
-  if (goal.type === 'hold' && goal.side === 'each') return `${goal.sets} × ${goal.seconds}s hold each side`
-  if (goal.type === 'hold') return `${goal.sets} × ${goal.seconds}s hold`
-  if (goal.type === 'each') return `${goal.sets} × ${goal.reps} each side`
-  return `${goal.sets} × ${goal.reps} reps`
-}
-
-const STATE_LABEL = {
-  locked: 'Locked',
-  available: 'Unlocked',
-  practicing: 'Practicing',
-  mastered: 'Mastered',
+// Transient view state: never persisted.
+let view = {
+  tab: 'home',
+  ring: 'home',
+  sheet: null,            // { skill }
+  pickDay: null,
+  result: { completed: true, pain: false },
+  holdFinish: false,
+  importPending: null,
 }
 
 let refs = {}
 let toastTimer = null
 
-function activeCategory() {
-  const saved = getState().settings?.category
-  return saved && (saved === ALL || CATEGORIES.some((c) => c.id === saved)) ? saved : ALL
+function context() {
+  const state = getState()
+  return {
+    state,
+    training: state.training,
+    derived: getDerived(),
+    today: dayKey(),
+    ownedAll: ownedAnywhere(state.training),
+  }
 }
 
-// --------------------------------------------------------------- header ----
+function setView(patch) {
+  view = { ...view, ...patch }
+  render()
+}
 
-function renderHeader() {
-  const derived = getDerived()
-  const xp = totalXp(derived)
+function toast(message) {
+  refs.toast.textContent = message
+  refs.toast.classList.add('toast--on')
+  window.clearTimeout(toastTimer)
+  toastTimer = window.setTimeout(() => refs.toast.classList.remove('toast--on'), 3600)
+}
+
+/**
+ * Run a state change and toast what it earned: masteries, unlocks, XP.
+ * Compares derived data before and after; nothing is stored.
+ */
+function celebrate(change) {
+  const before = getDerived()
+  const xpBefore = totalXp(before)
+  const unlockedBefore = new Set(SKILLS.filter((s) => isUnlocked(s, before.mastered)).map((s) => s.id))
+  change()
+  const after = getDerived()
+  const gained = Math.round(totalXp(after) - xpBefore)
+  const newlyMastered = [...after.mastered].filter((id) => !before.mastered.has(id))
+  const owned = ownedAnywhere(getState().training)
+  const newlyUnlocked = SKILLS.filter((s) => !unlockedBefore.has(s.id) && isUnlocked(s, after.mastered) && !after.mastered.has(s.id))
+    .filter((s) => !s.equip?.length || s.equip.some((alt) => alt.every((id) => owned[id])))
+  const parts = []
+  if (newlyMastered.length) parts.push(`Mastered ${newlyMastered.map((id) => SKILL_BY_ID.get(id)?.name).join(', ')}!`)
+  if (newlyUnlocked.length) parts.push(`Unlocked ${newlyUnlocked.map((s) => s.name).join(', ')}`)
+  if (gained > 0) parts.push(`+${gained} XP`)
+  if (parts.length) toast(parts.join(' · '))
+}
+
+const api = {
+  ctx: context,
+  view: () => view,
+  setView,
+  setSetting,
+  toast,
+  celebrate,
+  today: () => dayKey(),
+}
+
+// ------------------------------------------------------------------ render ----
+
+function renderHeader(ctx) {
+  const xp = totalXp(ctx.derived)
   const level = levelFromXp(xp)
-  const totals = treeTotals(derived, ownedAnywhere(getTraining()))
-
   refs.level.textContent = String(level.level)
   refs.xpTotal.textContent = `${xp.toLocaleString()} XP`
   refs.xpNext.textContent = `${level.into} / ${level.span} to level ${level.level + 1}`
   refs.xpFill.style.width = `${Math.round(level.fraction * 100)}%`
   refs.xpBar.setAttribute('aria-valuenow', String(level.into))
   refs.xpBar.setAttribute('aria-valuemax', String(level.span))
-  refs.xpBar.setAttribute(
-    'aria-valuetext',
-    `${level.into} of ${level.span} XP towards level ${level.level + 1}`,
-  )
-  refs.summary.textContent =
-    `${totals.mastered} mastered · ${totals.practicing} practicing · ` +
-    `${totals.available} unlocked · ${totals.locked} locked` +
-    (totals.hidden ? ` · ${totals.hidden} need equipment` : '')
-}
-
-function currentTree() {
-  return buildTree(getDerived(), ownedAnywhere(getTraining()))
-}
-
-// ---------------------------------------------------------------- chips ----
-
-function renderChips() {
-  const current = activeCategory()
-  const tree = currentTree().filter((group) => group.total > 0)
-  refs.chips.replaceChildren(
-    chip({ id: ALL, name: 'All', count: null }, current),
-    ...tree.map((group) =>
-      chip(
-        { id: group.category.id, name: group.category.name, count: `${group.mastered}/${group.total}` },
-        current,
-        group.category.accent,
-      ),
-    ),
-  )
-}
-
-function chip(item, current, accent) {
-  const button = el('button', {
-    className: 'chip' + (item.id === current ? ' chip--on' : ''),
-    attrs: {
-      type: 'button',
-      'data-category': item.id,
-      'aria-pressed': String(item.id === current),
-    },
-    children: [
-      el('span', { text: item.name }),
-      item.count ? el('span', { className: 'chip__count', text: item.count }) : null,
-    ],
-  })
-  if (accent) button.style.setProperty('--chip-accent', `var(${accent})`)
-  return button
-}
-
-// ----------------------------------------------------------------- tree ----
-
-function renderTree() {
-  const current = activeCategory()
-  const tree = currentTree().filter(
-    (group) => group.total > 0 && (current === ALL || group.category.id === current),
-  )
-  refs.tree.replaceChildren(...tree.map(categorySection))
-}
-
-function categorySection(group) {
-  const section = el('section', { className: 'category', attrs: { 'data-category': group.category.id } })
-  section.style.setProperty('--accent', `var(${group.category.accent})`)
-  section.append(
-    el('div', {
-      className: 'category__head',
-      children: [
-        el('h2', { text: group.category.name }),
-        el('span', {
-          className: 'category__count',
-          text: `${group.mastered} of ${group.total} mastered`,
-        }),
-      ],
-    }),
-    el('ol', {
-      className: 'skills',
-      children: group.skills.map((entry) => skillCard(entry)),
-    }),
-  )
-  return section
-}
-
-function skillCard({ skill, state, missing }) {
-  const card = el('li', {
-    className: `skill skill--${state}`,
-    attrs: { 'data-id': skill.id },
-  })
-
-  card.append(
-    el('div', {
-      className: 'skill__head',
-      children: [
-        el('span', { className: 'skill__tier', text: `T${skill.tier}`, attrs: { title: `Tier ${skill.tier}` } }),
-        el('h3', { className: 'skill__name', text: skill.name }),
-        el('span', { className: 'skill__xp', text: `${skillXp(skill)} XP` }),
-      ],
-    }),
-    el('p', {
-      className: 'skill__goal',
-      children: [
-        el('span', { className: 'skill__badge', text: STATE_LABEL[state] }),
-        el('span', { text: formatGoal(skill.goal) }),
-      ],
-    }),
-  )
-
-  if (state === 'locked') {
-    card.append(
-      el('p', {
-        className: 'skill__needs',
-        text: `Needs ${missing.map((prereq) => prereq.name).join(', ')}`,
-      }),
-    )
-    return card
-  }
-
-  card.append(el('p', { className: 'skill__cue', text: skill.cue }))
-  return card
-}
-
-// ---------------------------------------------------------------- toast ----
-
-function toast(message) {
-  refs.toast.textContent = message
-  refs.toast.classList.add('toast--on')
-  window.clearTimeout(toastTimer)
-  toastTimer = window.setTimeout(() => refs.toast.classList.remove('toast--on'), 3200)
-}
-
-// --------------------------------------------------------------- events ----
-
-function onChipClick(event) {
-  const button = event.target.closest('button[data-category]')
-  if (!button) return
-  setSetting('category', button.dataset.category)
-  refs.tree.scrollIntoView({ block: 'start', behavior: 'smooth' })
-}
-
-function onReset() {
-  const ok = window.confirm('Reset all training data, including your log? This cannot be undone.')
-  if (!ok) return
-  resetAll()
-  toast('Progress reset')
-}
-
-// ----------------------------------------------------------------- init ----
-
-function renderAll() {
-  renderHeader()
-  renderChips()
-  renderTree()
+  refs.xpBar.setAttribute('aria-valuetext', `${level.into} of ${level.span} XP towards level ${level.level + 1}`)
   const error = storageError()
   refs.warning.hidden = !error
-  if (error) {
-    refs.warning.textContent =
-      'Progress can’t be saved on this device — storage is full or blocked.'
+  if (error) refs.warning.textContent = 'Progress can’t be saved on this device — storage is full or blocked.'
+}
+
+function renderTabs(ctx) {
+  const active = Boolean(ctx.training.activeTimer)
+  refs.tabs.replaceChildren(...TABS.map((tab) => el('button', {
+    className: 'tab' + (tab.id === view.tab ? ' tab--on' : ''),
+    attrs: { type: 'button', 'data-action': 'tab', 'data-tab': tab.id, 'aria-current': tab.id === view.tab ? 'page' : null },
+    children: [
+      el('span', { className: `tab__icon tab__icon--${tab.id}`, attrs: { 'aria-hidden': 'true' } }),
+      el('span', { text: tab.name }),
+      tab.id === 'train' && active ? el('span', { className: 'tab__dot', attrs: { 'aria-label': 'exercise in progress' } }) : null,
+    ],
+  })))
+}
+
+function renderSheet(ctx) {
+  if (!view.sheet) {
+    if (refs.sheet.open) refs.sheet.close()
+    return
   }
+  refs.sheetBody.replaceChildren(sheet.render(ctx, view.sheet))
+  if (!refs.sheet.open) refs.sheet.showModal()
+}
+
+function render() {
+  const ctx = context()
+  renderHeader(ctx)
+  renderTabs(ctx)
+  const scroll = window.scrollY
+  refs.main.replaceChildren(VIEWS[view.tab].render(ctx, view))
+  window.scrollTo(0, scroll)
+  renderSheet(ctx)
+  tickClocks()
+}
+
+/** Update running clocks in place: the one sanctioned non-render DOM write. */
+function tickClocks() {
+  for (const node of document.querySelectorAll('[data-clock]')) {
+    node.textContent = formatDuration(secondsBetween(Number(node.dataset.clock), Date.now()))
+  }
+}
+
+// ------------------------------------------------------------------ events ----
+
+const ACTIONS = {
+  tab(target) {
+    setView({ tab: target.dataset.tab, sheet: null })
+    window.scrollTo(0, 0)
+  },
+  skill(target) {
+    setView({ sheet: { skill: target.dataset.skill } })
+  },
+  'close-sheet'() {
+    setView({ sheet: null })
+  },
+  ...home.actions,
+  ...train.actions,
+  ...treeView.actions,
+  ...settings.actions,
+  ...sheet.actions,
+}
+
+const CHANGES = { ...train.changes, ...settings.changes }
+
+function onClick(event) {
+  const target = event.target.closest('[data-action]')
+  if (!target || target.disabled) return
+  const handler = ACTIONS[target.dataset.action]
+  if (handler) handler(target, api)
+}
+
+function onChange(event) {
+  const target = event.target.closest('[data-change]')
+  if (!target) return
+  const handler = CHANGES[target.dataset.change]
+  if (handler) handler(target, api)
+}
+
+/** Horizontal swipes on [data-swipe] areas; vertical scrolling is untouched. */
+function wireSwipe() {
+  let start = null
+  document.addEventListener('pointerdown', (event) => {
+    const area = event.target.closest('[data-swipe]')
+    start = area ? { x: event.clientX, y: event.clientY, area: area.dataset.swipe } : null
+  })
+  document.addEventListener('pointerup', (event) => {
+    if (!start) return
+    const dx = event.clientX - start.x
+    const dy = event.clientY - start.y
+    const area = start.area
+    start = null
+    if (Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(dy) * 1.5) return
+    if (area === 'ring') home.swipe(dx < 0 ? 'left' : 'right', api)
+  })
+  document.addEventListener('pointercancel', () => { start = null })
 }
 
 export function init() {
@@ -223,16 +214,27 @@ export function init() {
     xpNext: document.getElementById('xpNext'),
     xpBar: document.getElementById('xpBar'),
     xpFill: document.getElementById('xpFill'),
-    summary: document.getElementById('summary'),
-    chips: document.getElementById('chips'),
-    tree: document.getElementById('tree'),
-    toast: document.getElementById('toast'),
     warning: document.getElementById('warning'),
-    reset: document.getElementById('resetButton'),
+    main: document.getElementById('main'),
+    tabs: document.getElementById('tabs'),
+    sheet: document.getElementById('sheet'),
+    sheetBody: document.getElementById('sheetBody'),
+    toast: document.getElementById('toast'),
   }
-
-  refs.chips.addEventListener('click', onChipClick)
-  refs.reset.addEventListener('click', onReset)
-  subscribe(renderAll)
-  renderAll()
+  document.addEventListener('click', onClick)
+  document.addEventListener('change', onChange)
+  refs.sheet.addEventListener('close', () => { if (view.sheet) setView({ sheet: null }) })
+  refs.sheet.addEventListener('click', (event) => {
+    if (event.target === refs.sheet) setView({ sheet: null }) // tap on the backdrop
+  })
+  wireSwipe()
+  // An exercise in progress (e.g. after a reload) opens on the Train tab.
+  if (getState().training.activeTimer) view.tab = 'train'
+  subscribe(render)
+  render()
+  window.setInterval(tickClocks, 1000)
+  document.addEventListener('visibilitychange', () => {
+    // Coming back to the app on a new day re-derives "today".
+    if (document.visibilityState === 'visible') render()
+  })
 }

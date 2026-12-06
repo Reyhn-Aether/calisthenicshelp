@@ -94,10 +94,19 @@ export function startSession(loc, planDay, today = dayKey()) {
   return id
 }
 
-/** Add an entry to a session. Returns the entry id. */
+/**
+ * Add an entry to a session. Returns the entry id. Finishes the exercise in
+ * progress if this entry is its result.
+ */
 export function addEntry(sessionId, entry) {
   const id = entry.id ?? newId('e')
-  replaceSession(sessionId, (session) => ({ ...session, entries: [...session.entries, { ...entry, id }] }))
+  const active = state.training.activeTimer
+  const finishes = active && active.sessionId === sessionId && active.exercise === entry.exercise
+  setTraining({
+    sessions: state.training.sessions.map((session) =>
+      session.id === sessionId ? { ...session, entries: [...session.entries, { ...entry, id }] } : session),
+    ...(finishes ? { activeTimer: null } : {}),
+  })
   return id
 }
 
@@ -121,19 +130,64 @@ export function logPlacementTest(skillId, passed, today = dayKey()) {
   return entry.id
 }
 
-// ------------------------------------------------------------------- timer ----
+// ---------------------------------------------------- exercise in progress ----
+// One exercise at a time is "active". It is stored, so a reload or a locked
+// screen never loses a running clock or the hold times so far. Clock values
+// are epoch ms for a stopwatch only; days are always day keys.
 
-/** Start the per-exercise timer. Stored, so a reload or screen lock keeps it. */
-export function startTimer({ sessionId, slot = null, exercise }, now = Date.now()) {
-  setTraining({ activeTimer: { sessionId, slot, exercise, startedAt: now } })
+/** Whole seconds between two epoch-ms instants. */
+export function secondsBetween(from, to) {
+  return Math.max(0, Math.round((to - from) / 1000))
 }
 
-/** Stop the timer; returns elapsed whole seconds, or null if none was running. */
-export function stopTimer(now = Date.now()) {
-  const timer = state.training.activeTimer
-  if (!timer) return null
+/**
+ * Begin an exercise. Timed work starts its clock immediately; holds wait for
+ * each set to be started; untimed reps and hangs go straight to the result.
+ */
+export function beginExercise({ sessionId, slot = null, exercise, mode }, now = Date.now()) {
+  setTraining({
+    activeTimer: {
+      sessionId, slot, exercise, mode,
+      startedAt: mode === 'timed' ? now : null,
+      stoppedAt: null,
+      holds: [],
+    },
+  })
+}
+
+/** Start the clock (the next hold set). */
+export function startClock(now = Date.now()) {
+  const active = state.training.activeTimer
+  if (!active) return
+  setTraining({ activeTimer: { ...active, startedAt: now, stoppedAt: null } })
+}
+
+/**
+ * Stop the clock. Timed work keeps the stop time until the result is saved;
+ * a hold set is added to the list. Returns the seconds measured, or null.
+ */
+export function stopClock(now = Date.now()) {
+  const active = state.training.activeTimer
+  if (!active || !active.startedAt) return null
+  const seconds = secondsBetween(active.startedAt, now)
+  if (active.mode === 'hold') {
+    setTraining({ activeTimer: { ...active, startedAt: null, holds: [...active.holds, seconds] } })
+  } else {
+    setTraining({ activeTimer: { ...active, stoppedAt: now } })
+  }
+  return seconds
+}
+
+/** Drop the last recorded hold set. */
+export function undoHoldSet() {
+  const active = state.training.activeTimer
+  if (!active || !active.holds.length) return
+  setTraining({ activeTimer: { ...active, holds: active.holds.slice(0, -1), startedAt: null } })
+}
+
+/** Abandon the exercise in progress without logging anything. */
+export function cancelExercise() {
   setTraining({ activeTimer: null })
-  return Math.max(0, Math.round((now - timer.startedAt) / 1000))
 }
 
 // ------------------------------------------------------------ import/reset ----

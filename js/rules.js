@@ -13,6 +13,9 @@ export const TARGET_SHARE = 0.85
 /** Consecutive fast-and-easy attempts (or goal-and-easy holds) to master. */
 export const MASTERY_STREAK = 2
 
+/** Reps per set added by a rep ramp (goal.startReps) after each fast-and-easy attempt. */
+export const REP_STEP = 1
+
 // ---- mixing in the next variation ------------------------------------------
 
 /** The old variation stays as a back-off until the new one has this many completed attempts. */

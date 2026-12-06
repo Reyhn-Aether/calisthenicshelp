@@ -11,12 +11,15 @@ the deployable site.
 
 ## Status
 
-Phase 1 is done, and so is the engine half of Phase 2a: 98 skills across nine
-categories, equipment gating, progression lines, placement tests, the speed
-and hold rules, the hangboard protocol, slow log-derived XP, weekly goals and
-JSON export/import logic, all covered by the selftest page. The tree now
-advances only from logged practice. Phase 2a-UI (logging, rings, timer and the
-rest of the screens) is next.
+Phase 2a (home training engine) is done: weekly-goal rings, a flexible
+rotation, per-exercise timers with easy/right/hard ratings, repeat-until-fast
+progression across 98 skills, equipment gating, the hangboard protocol,
+placement tests, slow log-derived XP and JSON backup. Phase 2b (gym) is next.
+
+The app has four tabs: **Week** (the rings and what's left), **Train** (today's
+rotation day, the timer and the rating), **Tree** (progress, and every
+exercise's how-to) and **More** (equipment, rotation editor, units, backup,
+reset).
 
 ## Goal
 

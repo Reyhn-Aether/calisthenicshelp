@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Calisthenics Tree</title>
-<meta name="description" content="Personal calisthenics skill tree with XP and levels.">
+<meta name="description" content="Personal calisthenics training: weekly goals, a progression tree, timers and XP.">
 <meta name="theme-color" content="#0d1117">
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="manifest" href="./manifest.webmanifest">
@@ -31,19 +31,19 @@
       </div>
     </div>
   </div>
-  <p class="summary" id="summary"></p>
   <p class="warning" id="warning" role="alert" hidden></p>
 </header>
 
-<nav class="chips" id="chips" aria-label="Filter by category"></nav>
+<main class="main" id="main"></main>
 
-<main class="tree" id="tree"></main>
+<nav class="tabbar" id="tabs" aria-label="Sections"></nav>
 
-<footer class="footer">
-  <p>Progress is stored on this device only. Skills advance from logged practice; logging and JSON backup arrive with the next update.</p>
-  <button type="button" class="reset" id="resetButton">Reset all data</button>
-</footer>
-
+<dialog class="sheet" id="sheet" aria-label="Exercise details">
+  <div class="sheet__bar">
+    <button type="button" class="btn btn--quiet sheet__close" data-action="close-sheet">Close</button>
+  </div>
+  <div id="sheetBody"></div>
+</dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script type="module" src="./js/app.js"></script>

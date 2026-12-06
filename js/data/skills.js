@@ -45,6 +45,8 @@ export const XP_BY_TIER = { 1: 50, 2: 75, 3: 110, 4: 160, 5: 240, 6: 350, 7: 500
 // goal shapes:
 //   { type: 'reps',  sets, reps }                  total reps per set
 //   { type: 'each',  sets, reps }                  reps per side
+//   startReps on a reps/each goal starts a rep ramp: prescribe startReps per set
+//   and climb to reps as attempts come in fast and easy (js/rules.js REP_STEP).
 //   { type: 'hold',  sets, seconds }               static hold
 //   { type: 'hold',  sets, seconds, side: 'each' } hold per side (log the weaker side)
 //   { type: 'hang',  stage }                       hangboard stage; protocol in data/hangboard.js
@@ -63,7 +65,7 @@ export const SKILLS = [
   },
   {
     id: 'push-full-pushup', name: 'Full Push-up', category: 'push', tier: 3,
-    requires: ['push-incline-pushup'], goal: { type: 'reps', sets: 3, reps: 15 },
+    requires: ['push-incline-pushup'], goal: { type: 'reps', sets: 3, reps: 15, startReps: 10 },
     cue: 'Elbows back at ~45°, chest to the floor.',
   },
   {

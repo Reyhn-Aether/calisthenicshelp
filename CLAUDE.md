@@ -74,7 +74,7 @@ the next phase's code early.
    `manifest.webmanifest`, `sw.js`, icons), storage + state modules, skill data
    with prerequisites, tree rendering with locked/available/practicing/mastered
    states, XP derived from statuses, level curve, XP/level header.
-2. **Phase 2a: home training engine.** Two commits, in this order:
+2. ~~**Phase 2a: home training engine.**~~ *Done.* Two commits, in this order:
    - **2a-engine.** Schema v2 and the v1 → v2 migration; data additions
      (equipment, progression lines, how-to text, default home plan, new skills
      and categories); pure rules for skill state, progression, XP, weekly
@@ -123,16 +123,21 @@ place (`js/rules.js` or the data modules), never a literal buried in logic.
   XP. Passing a test also clears every prerequisite behind it, transitively.
   v1 `mastered` statuses migrate into passed tests; v1 `practicing` statuses
   are dropped. On first run, tests are seeded for wall push-up, incline
-  push-up, full push-up, bodyweight squat and plank.
+  push-up, bodyweight squat and plank. Full push-ups are not seeded: they start
+  as practice on a rep ramp. Hangboard stages can never be tested out of.
 - **Equipment gating.** A skill's `equip` is a list of alternatives
   (`[['pullup-bar'], ['rings']]`). Skills whose equipment isn't owned are
   hidden from the tree and the plan. Until the pull-up bar is on, pulling uses
   bodyweight substitutes only.
 - **Timed reps (speed rule, bodyweight only).** One timer from start to the end
-  of all prescribed sets. The first 3 completed attempts calibrate; baseline =
-  the fastest of them. Target = 85% of baseline. *Fast* = completed and at or
-  under target. *Mastered* = 2 consecutive attempts that are fast and rated
-  easy. On mastery the slot moves to the next variation in its line and the old
+  of all prescribed sets. Compared as pace (seconds per rep, rest included),
+  which equals plain time for a fixed prescription. The first 3 completed
+  attempts calibrate; baseline = the fastest of them. Target = 85% of
+  baseline. *Fast* = completed and at or under target. *Mastered* = 2
+  consecutive attempts that are fast and rated easy, at the goal reps.
+- **Rep ramps.** A goal with `startReps` (full push-ups: 3 × 10 towards
+  3 × 15) prescribes the start reps and adds `REP_STEP` (1) per set after each
+  fast-and-easy attempt, up to the goal. On mastery the slot moves to the next variation in its line and the old
   one stays as a back-off finisher until the new one has 3 completed attempts.
   Two failed (not completed) attempts in a row bring the previous variation
   back as a back-off.
@@ -165,7 +170,8 @@ place (`js/rules.js` or the data modules), never a literal buried in logic.
 - **Plan priorities.** The default home plan weights pulling, lock-offs, core
   tension, shoulder health and antagonist push work, while keeping legs and
   mobility in the rotation. The user edits the rotation; the engine fills
-  slots.
+  slots. A day never trains the same exercise twice: when two slots resolve to
+  one exercise, the later slot is skipped and doesn't count towards the week.
 - **How-to text is original.** Step-by-step cues and common mistakes are
   written for this app. Never copy text or video from other apps or sites.
 

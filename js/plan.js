@@ -91,6 +91,24 @@ export function resolveSlot(slot, { derived, owned, today }) {
   return { status: 'progress', primary, backoff, line }
 }
 
+/**
+ * Resolve every slot of a rotation day. When two slots land on the same
+ * exercise (two lines routing through one prerequisite), the later one is
+ * marked 'duplicate' with nothing to train, so a day never repeats itself.
+ */
+export function resolveDay(day, ctx) {
+  const used = new Map()
+  return day.slots.map((slot, index) => {
+    const res = resolveSlot(slot, ctx)
+    if (!res.primary) return res
+    if (used.has(res.primary.id)) {
+      return { status: 'duplicate', primary: null, backoff: null, line: res.line, duplicateOf: used.get(res.primary.id) }
+    }
+    used.set(res.primary.id, index)
+    return res
+  })
+}
+
 /** Hangboard slots rest when the protocol's frequency limits say so. */
 function restingFor(skill, derived, today) {
   if (modeOf(skill) !== 'hang') return null

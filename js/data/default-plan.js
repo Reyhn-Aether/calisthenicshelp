@@ -44,7 +44,9 @@ export const DEFAULT_HOME_PLAN = {
 
 export const DEFAULT_GYM_PLAN = { perWeek: 0, days: [] }
 
-/** Placement tests seeded on first run: skills already within reach. */
-export const SEED_PLACEMENTS = [
-  'push-wall-pushup', 'push-incline-pushup', 'push-full-pushup', 'legs-squat', 'core-plank',
-]
+/**
+ * Placement tests seeded on first run: skills already within reach. Full
+ * push-ups are deliberately not here — they start as practice on a rep ramp
+ * (3 × 10 towards 3 × 15) instead.
+ */
+export const SEED_PLACEMENTS = ['push-wall-pushup', 'push-incline-pushup', 'legs-squat', 'core-plank']
