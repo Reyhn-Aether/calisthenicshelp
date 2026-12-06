@@ -6,52 +6,139 @@
 <style>
   body { font: 14px/1.5 system-ui; background: #0d1117; color: #e7ecf3; padding: 16px; }
   .pass { color: #4ade80; } .fail { color: #f87171; font-weight: 700; }
-  h1 { font-size: 16px; }
+  h1 { font-size: 16px; } h2 { font-size: 14px; color: #9aa6b6; margin: 16px 0 4px; }
 </style>
 </head>
 <body>
 <!--
-  Dev-only checks for the pure game rules. Not part of the app and not cached
-  by the service worker. Serve the repo and open /tools/selftest.html.
+  Dev-only checks for the pure rules and the data. Not part of the app and not
+  cached by the service worker. Serve the repo and open /tools/selftest.html.
+  All data here is synthetic. Any real saved state on this origin is put back
+  when the run ends.
 -->
 <h1>Self-test</h1>
-<ol id="results"></ol>
-<p id="verdict"></p>
+<p id="verdict">Running…</p>
+<div id="results"></div>
 <script type="module">
 import { SKILLS, CATEGORIES, XP_BY_TIER } from '../js/data/skills.js'
-import { skillXp, xpForStatus, totalXp, levelFromXp, maxXp, PRACTICING_SHARE } from '../js/xp.js'
-import { displayState, isUnlocked, missingPrereqs, buildTree, treeTotals, SKILL_BY_ID } from '../js/tree.js'
-import { dayKey, isDayKey } from '../js/dates.js'
+import { HOWTO } from '../js/data/howto.js'
+import { LINES } from '../js/data/lines.js'
+import { HOME_EQUIPMENT } from '../js/data/equipment.js'
+import { STAGES } from '../js/data/hangboard.js'
+import { DEFAULT_HOME_PLAN, SEED_PLACEMENTS } from '../js/data/default-plan.js'
+import { addDays, dayKey, daysBetween, isDayKey, weekStartKey } from '../js/dates.js'
+import { SKILL_BY_ID, displayState, isUnlocked, missingPrereqs, prereqClosure, buildTree, treeTotals } from '../js/tree.js'
+import { hasEquipment } from '../js/equipment.js'
+import { derive, fingerAvailability, modeOf } from '../js/progression.js'
+import { entryXp, levelFromXp, outcomeKey, skillXp, totalXp, xpLedger, xpToAdvance } from '../js/xp.js'
+import { frontier, lineSkills, LINE_BY_ID, nextPlanDay, openSession, resolveSlot } from '../js/plan.js'
+import { weekProgress } from '../js/week.js'
+import * as training from '../js/training.js'
+import * as R from '../js/rules.js'
+
+// Keep any real local data safe: snapshot before, restore after.
+const STATE_KEY = 'calisthenicshelp:state'
+const BACKUP_KEY = 'calisthenicshelp:backup'
+const saved = { state: localStorage.getItem(STATE_KEY), backup: localStorage.getItem(BACKUP_KEY) }
+function restore() {
+  for (const [key, value] of [[STATE_KEY, saved.state], [BACKUP_KEY, saved.backup]]) {
+    if (value === null) localStorage.removeItem(key)
+    else localStorage.setItem(key, value)
+  }
+}
 
 const results = document.getElementById('results')
 let failures = 0
+let total = 0
+let list = null
+
+function group(name) {
+  results.append(Object.assign(document.createElement('h2'), { textContent: name }))
+  list = results.appendChild(document.createElement('ol'))
+}
 
 function check(name, condition, detail = '') {
+  total += 1
   const li = document.createElement('li')
   li.className = condition ? 'pass' : 'fail'
-  li.textContent = `${condition ? 'PASS' : 'FAIL'} — ${name}${detail ? ' :: ' + detail : ''}`
-  results.append(li)
+  li.textContent = `${condition ? 'PASS' : 'FAIL'} — ${name}${detail !== '' ? ' :: ' + detail : ''}`
+  list.append(li)
   if (!condition) failures += 1
 }
 
-// --- data integrity -------------------------------------------------------
+const near = (a, b) => Math.abs(a - b) < 1e-9
+
+// ---- synthetic data builders ----------------------------------------------
+const TODAY = '2026-12-05'        // a Saturday
+const MON = '2026-11-30'          // its week's Monday
+const d = (n) => addDays('2026-11-02', n) // 2026-11-02 is a Monday
+let seq = 0
+const uid = () => `x${++seq}`
+const S = (day, entries, extra = {}) =>
+  ({ id: uid(), day, loc: 'home', kind: 'training', planDay: null, closed: true, entries, ...extra })
+const timed = (exercise, durationSec, rating = 'right', completed = true, slot = null) =>
+  ({ id: uid(), exercise, mode: 'timed', completed, durationSec, rating, slot })
+const reps = (exercise, rating = 'right', completed = true) =>
+  ({ id: uid(), exercise, mode: 'reps', completed, rating, slot: null })
+const hold = (exercise, holds, rating = 'right') =>
+  ({ id: uid(), exercise, mode: 'hold', holds, rating, slot: null })
+const hang = (exercise, { rating = 'right', completed = true, pain = false } = {}) =>
+  ({ id: uid(), exercise, mode: 'hang', completed, pain, rating, slot: null })
+const test = (exercise, passed = true) => ({ id: uid(), exercise, mode: 'test', passed })
+const placement = (day, ids) => S(day, ids.map((id) => test(id)), { kind: 'placement' })
+const section = (sessions, home = {}) => ({
+  equipment: { home, gym: {} },
+  plans: { home: structuredClone(DEFAULT_HOME_PLAN), gym: { perWeek: 0, days: [] } },
+  sessions,
+  activeTimer: null,
+})
+const one = (sessions) => derive(section(sessions))
+
+// ===========================================================================
+group('Data integrity')
 const ids = SKILLS.map((s) => s.id)
+const equipIds = new Set(HOME_EQUIPMENT.map((e) => e.id))
 check('unique skill ids', new Set(ids).size === ids.length)
-check('every category has skills',
-  CATEGORIES.every((c) => SKILLS.some((s) => s.category === c.id)))
+check('every skill is in a known category', SKILLS.every((s) => CATEGORIES.some((c) => c.id === s.category)))
+check('every category has skills', CATEGORIES.every((c) => SKILLS.some((s) => s.category === c.id)))
 check('no dangling prerequisites',
   SKILLS.every((s) => s.requires.every((r) => SKILL_BY_ID.has(r))),
   SKILLS.flatMap((s) => s.requires.filter((r) => !SKILL_BY_ID.has(r))).join(', '))
 check('same-category prerequisites are a lower tier',
   SKILLS.every((s) => s.requires.every((r) => {
     const p = SKILL_BY_ID.get(r)
-    return p.category !== s.category || p.tier < s.tier
-  })))
-check('every skill has a goal and a cue',
-  SKILLS.every((s) => s.goal && s.cue && s.goal.sets > 0))
+    return !p || p.category !== s.category || p.tier < s.tier
+  })),
+  SKILLS.filter((s) => s.requires.some((r) => {
+    const p = SKILL_BY_ID.get(r); return p && p.category === s.category && p.tier >= s.tier
+  })).map((s) => s.id).join(', '))
 check('tiers are known', SKILLS.every((s) => XP_BY_TIER[s.tier] > 0))
-
-// no cycles: every skill must be reachable by repeatedly mastering what is open
+check('every skill has a cue', SKILLS.every((s) => typeof s.cue === 'string' && s.cue.length > 0))
+check('goals are well formed', SKILLS.every((s) => {
+  const g = s.goal
+  if (g.type === 'reps' || g.type === 'each') return g.sets > 0 && g.reps > 0
+  if (g.type === 'hold') return g.sets > 0 && g.seconds > 0 && (g.side === undefined || g.side === 'each')
+  if (g.type === 'hang') return STAGES.some((st) => st.stage === g.stage)
+  return false
+}), SKILLS.filter((s) => !['reps', 'each', 'hold', 'hang'].includes(s.goal.type)).map((s) => s.id).join(', '))
+check('untimed only on rep goals', SKILLS.filter((s) => s.untimed).every((s) => ['reps', 'each'].includes(s.goal.type)))
+check('equipment ids are known',
+  SKILLS.every((s) => (s.equip ?? []).every((alt) => alt.length && alt.every((id) => equipIds.has(id)))),
+  SKILLS.filter((s) => (s.equip ?? []).some((alt) => alt.some((id) => !equipIds.has(id)))).map((s) => s.id).join(', '))
+check('every hangboard stage has one skill', STAGES.every((st) => SKILLS.filter((s) => s.goal.stage === st.stage).length === 1))
+check('every skill has how-to text (3+ steps, 2+ mistakes)',
+  SKILLS.every((s) => HOWTO[s.id]?.steps?.length >= 3 && HOWTO[s.id]?.mistakes?.length >= 2),
+  SKILLS.filter((s) => !(HOWTO[s.id]?.steps?.length >= 3 && HOWTO[s.id]?.mistakes?.length >= 2)).map((s) => s.id).join(', '))
+check('no how-to text for unknown skills', Object.keys(HOWTO).every((id) => SKILL_BY_ID.has(id)),
+  Object.keys(HOWTO).filter((id) => !SKILL_BY_ID.has(id)).join(', '))
+check('line ids are unique', new Set(LINES.map((l) => l.id)).size === LINES.length)
+check('lines reference known skills and equipment', LINES.every((l) => l.skills.every((item) => {
+  const id = typeof item === 'string' ? item : item.id
+  return SKILL_BY_ID.has(id) && (typeof item === 'string' || equipIds.has(item.onlyWithout))
+})), LINES.flatMap((l) => l.skills.map((i) => (typeof i === 'string' ? i : i.id)).filter((id) => !SKILL_BY_ID.has(id))).join(', '))
+check('default plan uses known lines', DEFAULT_HOME_PLAN.days.every((day) => day.slots.every((slot) => LINE_BY_ID.has(slot.line))))
+check('default plan day ids are unique', new Set(DEFAULT_HOME_PLAN.days.map((day) => day.id)).size === DEFAULT_HOME_PLAN.days.length)
+check('seeded placements are known skills', SEED_PLACEMENTS.every((id) => SKILL_BY_ID.has(id)))
 {
   const mastered = new Set()
   let grew = true
@@ -62,132 +149,385 @@ check('tiers are known', SKILLS.every((s) => XP_BY_TIER[s.tier] > 0))
       if (s.requires.every((r) => mastered.has(r))) { mastered.add(s.id); grew = true }
     }
   }
-  check('whole tree is reachable (no prerequisite cycles)',
-    mastered.size === SKILLS.length,
-    `${mastered.size}/${SKILLS.length}`)
+  check('whole tree is reachable (no prerequisite cycles)', mastered.size === SKILLS.length, `${mastered.size}/${SKILLS.length}`)
+}
+{
+  const all = { 'pullup-bar': true, hangboard: true, rings: true, bands: true, parallettes: true, 'dip-bars': true }
+  const empty = derive(section([]))
+  const reachable = SKILLS.filter((s) => frontier(s, empty.mastered, all))
+  check('with all equipment every skill has a trainable route', reachable.length === SKILLS.length,
+    SKILLS.filter((s) => !frontier(s, empty.mastered, all)).map((s) => s.id).join(', '))
 }
 
-// --- xp -------------------------------------------------------------------
-const crow = SKILL_BY_ID.get('hb-crow')
-const wallPushup = SKILL_BY_ID.get('push-wall-pushup')
-check('xp override wins over tier', skillXp(crow) === 110 && crow.tier === 1)
-check('tier xp is the default', skillXp(wallPushup) === XP_BY_TIER[1])
-check('practicing pays a share',
-  xpForStatus(crow, 'practicing') === Math.round(110 * PRACTICING_SHARE))
-check('untouched pays nothing', xpForStatus(crow, 'untouched') === 0 && xpForStatus(crow, undefined) === 0)
-check('xp is derived, not stored',
-  totalXp({ 'push-wall-pushup': { status: 'mastered' } }) === 50)
-check('mastering everything equals maxXp',
-  totalXp(Object.fromEntries(ids.map((id) => [id, { status: 'mastered' }]))) === maxXp())
-
-check('level 1 at zero xp', levelFromXp(0).level === 1 && levelFromXp(0).into === 0)
-check('200 xp reaches level 2', levelFromXp(200).level === 2 && levelFromXp(200).into === 0)
-check('level 2 spans 250', levelFromXp(200).span === 250)
-check('level progress fraction', Math.abs(levelFromXp(100).fraction - 0.5) < 1e-9)
-check('levels increase monotonically', (() => {
-  let last = 0
-  for (let xp = 0; xp <= maxXp(); xp += 97) {
-    const l = levelFromXp(xp).level
-    if (l < last) return false
-    last = l
-  }
-  return true
-})())
-check('full tree lands at a sane level',
-  levelFromXp(maxXp()).level >= 10 && levelFromXp(maxXp()).level <= 25,
-  `max xp ${maxXp()} → level ${levelFromXp(maxXp()).level}`)
-
-// --- unlocking ------------------------------------------------------------
-check('roots are unlocked with empty progress',
-  SKILLS.filter((s) => !s.requires.length).every((s) => isUnlocked(s, {})))
-check('gated skills start locked',
-  displayState(crow, {}) === 'locked')
-check('practicing a prerequisite does not unlock',
-  displayState(SKILL_BY_ID.get('push-incline-pushup'),
-    { 'push-wall-pushup': { status: 'practicing' } }) === 'locked')
-check('mastering a prerequisite unlocks',
-  displayState(SKILL_BY_ID.get('push-incline-pushup'),
-    { 'push-wall-pushup': { status: 'mastered' } }) === 'available')
-check('multi-prerequisite skills need all of them', (() => {
-  const lsit = SKILL_BY_ID.get('core-lsit')
-  const partial = { 'core-tuck-lsit': { status: 'mastered' } }
-  return missingPrereqs(lsit, partial).length === 1 && !isUnlocked(lsit, partial)
-})())
-check('a practicing skill shows as practicing even while locked by data edits',
-  displayState(crow, { 'hb-crow': { status: 'practicing' } }) === 'practicing')
-check('totals add up to the tree size', (() => {
-  const t = treeTotals({})
-  return t.locked + t.available + t.practicing + t.mastered === SKILLS.length
-})())
-check('tree groups cover every skill',
-  buildTree({}).reduce((n, g) => n + g.skills.length, 0) === SKILLS.length)
-check('tree groups are tier-ordered',
-  buildTree({}).every((g) => g.skills.every((e, i, a) => i === 0 || a[i - 1].skill.tier <= e.skill.tier)))
-
-// --- dates ----------------------------------------------------------------
+// ===========================================================================
+group('Dates')
 check('dayKey is a local YYYY-MM-DD', isDayKey(dayKey()))
-check('dayKey uses local date, not UTC',
-  dayKey(new Date(2026, 0, 1, 23, 30)) === '2026-01-01')
+check('dayKey uses local date, not UTC', dayKey(new Date(2026, 0, 1, 23, 30)) === '2026-01-01')
+check('addDays crosses a year', addDays('2026-12-31', 1) === '2027-01-01')
+check('addDays goes back across a month', addDays('2026-03-01', -1) === '2026-02-28')
+check('daysBetween across a DST change', daysBetween('2026-03-07', '2026-03-09') === 2 && daysBetween('2026-10-24', '2026-10-26') === 2)
+check('daysBetween is signed', daysBetween('2026-12-05', '2026-12-01') === -4)
+check('week starts Monday: Saturday → Monday', weekStartKey(TODAY) === MON)
+check('week starts Monday: Sunday belongs to the week before', weekStartKey('2026-12-06') === MON)
+check('week starts Monday: Monday is its own start', weekStartKey(MON) === MON)
 
-// --- storage round trip ---------------------------------------------------
+// ===========================================================================
+group('Placement tests')
+{
+  const dv = one([placement(d(0), ['push-full-pushup'])])
+  check('passing a test masters the skill', dv.mastered.has('push-full-pushup'))
+  check('passing a harder test clears the easier ones behind it',
+    dv.mastered.has('push-incline-pushup') && dv.mastered.has('push-wall-pushup'))
+  check('tests don’t clear unrelated skills', !dv.mastered.has('push-diamond-pushup') && !dv.mastered.has('legs-squat'))
+  const crow = one([placement(d(0), ['hb-crow'])])
+  check('clearing works across categories', crow.mastered.has('push-incline-pushup') && crow.mastered.has('push-wall-pushup'))
+  check('a failed test clears nothing', one([S(d(0), [test('push-full-pushup', false)], { kind: 'placement' })]).mastered.size === 0)
+  check('hangboard stages can’t be tested out of', !one([placement(d(0), ['fing-repeaters-light'])]).mastered.has('fing-repeaters-light'))
+  check('tests earn no XP', totalXp(dv) === 0)
+  const seeded = derive(training.defaults(TODAY))
+  check('first run seeds the five placement tests',
+    SEED_PLACEMENTS.every((id) => seeded.mastered.has(id)) && seeded.tested.get('push-full-pushup') === TODAY)
+}
+
+// ===========================================================================
+group('Speed rule (timed reps)')
+{
+  const X = 'push-diamond-pushup'
+  const base = [timed(X, 100), timed(X, 90), timed(X, 110)]
+  const cal = one([S(d(0), [base[0]]), S(d(2), [base[1]]), S(d(4), [base[2]])]).evals.get(X)
+  check('first three completed attempts calibrate', cal.outcomes.every((o) => !o.targetMet))
+  check('baseline is the fastest of the first three', cal.baseline === 90)
+  check('target is 85% of baseline', near(cal.target, 76.5))
+
+  const run = (later) => one([S(d(0), [timed(X, 100)]), S(d(2), [timed(X, 90)]), S(d(4), [timed(X, 110)]),
+    ...later.map((e, i) => S(d(6 + 2 * i), [e]))]).evals.get(X)
+  check('a time equal to the target counts as fast', run([timed(X, 76.5, 'easy')]).outcomes[3].targetMet)
+  check('a time just over the target is not fast', !run([timed(X, 76.6, 'easy')]).outcomes[3].targetMet)
+  const m = run([timed(X, 76, 'easy'), timed(X, 70, 'easy')])
+  check('two fast + easy in a row masters', m.mastered && m.trainedOn === d(8))
+  check('one fast + easy is not enough', !run([timed(X, 76, 'easy')]).mastered)
+  check('a "right" rating breaks the streak', !run([timed(X, 76, 'easy'), timed(X, 76, 'right'), timed(X, 76, 'easy')]).mastered)
+  check('a failed attempt breaks the streak', !run([timed(X, 76, 'easy'), timed(X, 50, 'easy', false), timed(X, 76, 'easy')]).mastered)
+  check('fast but slow-feeling (hard) doesn’t master', !run([timed(X, 70, 'hard'), timed(X, 70, 'hard')]).mastered)
+  check('later fast times don’t move the baseline', run([timed(X, 50, 'easy')]).baseline === 90)
+  const inc = one([S(d(0), [timed(X, 60, 'right', false)]), S(d(1), [timed(X, 100)]), S(d(2), [timed(X, 90)])]).evals.get(X)
+  check('incomplete attempts don’t calibrate', inc.baseline === null && inc.calibrating)
+  check('mastery is sticky after a bad day', run([timed(X, 76, 'easy'), timed(X, 70, 'easy'), timed(X, 200, 'hard', false)]).mastered)
+  check('fail streak counts trailing failures', run([timed(X, 0, 'hard', false), timed(X, 0, 'hard', false)]).failStreak === 2)
+}
+
+group('Untimed reps')
+{
+  const X = 'sh-wall-slide'
+  check('untimed skills use the reps mode', modeOf(SKILL_BY_ID.get(X)) === 'reps' && modeOf(SKILL_BY_ID.get('push-full-pushup')) === 'timed')
+  const ev = one([S(d(0), [reps(X, 'easy')]), S(d(1), [reps(X, 'easy')])]).evals.get(X)
+  check('completed + easy twice masters', ev.mastered)
+  check('completion meets the target', ev.outcomes.every((o) => o.targetMet))
+  check('incomplete doesn’t master', !one([S(d(0), [reps(X, 'easy', false)]), S(d(1), [reps(X, 'easy')])]).evals.get(X).mastered)
+}
+
+group('Holds')
+{
+  const X = 'core-hollow-hold' // 3 × 45s
+  check('first prescription is the goal', one([]).evals.get(X).prescribed === 45)
+  const a = one([S(d(0), [hold(X, [30, 25, 28])])]).evals.get(X)
+  check('next prescription = worst set + 5s', a.prescribed === 30)
+  check('prescription never exceeds the goal', one([S(d(0), [hold(X, [44, 44, 50])])]).evals.get(X).prescribed === 45)
+  const b = one([S(d(0), [hold(X, [30, 25, 28])]), S(d(1), [hold(X, [30, 31, 30])])]).evals.get(X)
+  check('target met when every set reaches the prescription', b.outcomes[1].targetMet && !b.outcomes[0].targetMet)
+  check('missing sets = not completed', !one([S(d(0), [hold(X, [45, 45])])]).evals.get(X).outcomes[0].completed)
+  check('goal on every set + easy twice masters',
+    one([S(d(0), [hold(X, [45, 46, 45], 'easy')]), S(d(1), [hold(X, [45, 45, 45], 'easy')])]).evals.get(X).mastered)
+  check('one short set breaks it',
+    !one([S(d(0), [hold(X, [45, 45, 44], 'easy')]), S(d(1), [hold(X, [45, 45, 45], 'easy')])]).evals.get(X).mastered)
+}
+
+// ===========================================================================
+group('Hangboard protocol')
+{
+  const A = 'fing-repeaters-assisted', L = 'fing-repeaters-light'
+  const days = (offsets, ex = A, opts = () => ({})) => offsets.map((n, i) => S(d(n), [hang(ex, opts(i))]))
+  const adv = one(days([0, 3, 7, 10, 14, 21]))
+  check('6 clean sessions over 21 days advance a stage', adv.fingers.stage === 2 && adv.mastered.has(A))
+  check('6 sessions in under 21 days don’t', one(days([0, 3, 7, 10, 14, 17])).fingers.stage === 1)
+  check('the 21 days can be reached with more sessions', one(days([0, 3, 7, 10, 14, 17, 21])).fingers.stage === 2)
+  check('a hard session restarts the count',
+    one(days([0, 3, 7, 10, 14, 17, 21], A, (i) => (i === 2 ? { rating: 'hard' } : {}))).fingers.stage === 1)
+  check('an unfinished session restarts the count',
+    one(days([0, 3, 7, 10, 14, 21], A, (i) => (i === 4 ? { completed: false } : {}))).fingers.stage === 1)
+  const pain = one([...days([0, 3, 7, 10, 14, 21]), S(d(24), [hang(L, { pain: true })])])
+  check('pain drops a stage', pain.fingers.stage === 1 && !pain.mastered.has(A))
+  check('pain pauses finger work for 7 days', pain.fingers.pausedUntil === d(31))
+  check('the stage bonus already earned is kept', xpLedger(pain).bonuses.some((b) => b.skill === A))
+  check('pause blocks training', fingerAvailability(pain.fingers, d(30)).reason === 'pain-pause')
+  check('pause ends on the day it says', fingerAvailability(pain.fingers, d(31)).ok)
+  const recent = one(days([0])).fingers
+  check('48h minimum gap', fingerAvailability(recent, d(1)).reason === 'rest' && fingerAvailability(recent, d(2)).ok)
+  const week = one(days([0, 2])).fingers
+  check('max 2 sessions a week', fingerAvailability(week, d(4)).reason === 'weekly-cap' && fingerAvailability(week, d(7)).ok)
+}
+
+// ===========================================================================
+group('XP')
+{
+  const X = SKILL_BY_ID.get('push-diamond-pushup') // tier 4, 160 XP
+  const full = skillXp(X) * R.ENTRY_XP_SHARE
+  check('outcome keys', outcomeKey({ completed: true, targetMet: true, rating: 'easy' }) === 'fastEasy'
+    && outcomeKey({ completed: true, targetMet: true, rating: 'right' }) === 'fastRight'
+    && outcomeKey({ completed: true, targetMet: false, rating: 'easy' }) === 'slow'
+    && outcomeKey({ completed: true, targetMet: true, rating: 'hard' }) === 'hard'
+    && outcomeKey({ completed: false, targetMet: false, rating: 'easy' }) === 'incomplete')
+  check('fast + easy pays full entry XP', near(entryXp(X, { completed: true, targetMet: true, rating: 'easy' }), full))
+  check('fast + right pays 0.75', near(entryXp(X, { completed: true, targetMet: true, rating: 'right' }), full * 0.75))
+  check('slow pays 0.5', near(entryXp(X, { completed: true, targetMet: false, rating: 'right' }), full * 0.5))
+  check('hard pays 0.35', near(entryXp(X, { completed: true, targetMet: true, rating: 'hard' }), full * 0.35))
+  check('incomplete pays 0.15', near(entryXp(X, { completed: false, targetMet: false, rating: null }), full * 0.15))
+  const id = X.id
+  const trained = [S(d(0), [timed(id, 100)]), S(d(2), [timed(id, 90)]), S(d(4), [timed(id, 110)]),
+    S(d(6), [timed(id, 76, 'easy')]), S(d(8), [timed(id, 70, 'easy')])]
+  check('XP is replayed from the log: 3 calibrations + 2 fast/easy + mastery bonus',
+    totalXp(one(trained)) === Math.round(3 * full * 0.5 + 2 * full + skillXp(X)), String(totalXp(one(trained))))
+  check('no mastery bonus when a test cleared it first',
+    totalXp(one([placement(d(0), [id]), ...trained.slice(0)].map((s, i) => (i === 0 ? { ...s, day: d(-1) } : s))))
+      === Math.round(3 * full * 0.5 + 2 * full))
+  check('XP is never stored', !('xp' in training.defaults(TODAY)))
+  check('level 1 at zero XP', levelFromXp(0).level === 1)
+  check('level 2 costs 300', xpToAdvance(1) === 300 && levelFromXp(299).level === 1 && levelFromXp(300).level === 2)
+  check('level 3 costs 400 more', xpToAdvance(2) === 400 && levelFromXp(700).level === 3)
+  check('level progress fraction', near(levelFromXp(150).fraction, 0.5))
+}
+
+// ===========================================================================
+group('Tree and equipment')
+{
+  const none = derive(section([]))
+  const pullup = SKILL_BY_ID.get('pull-pullup')
+  check('no equipment hides bar skills', displayState(pullup, none, {}) === 'hidden')
+  check('equipment alternatives: rings also work', hasEquipment(pullup, { rings: true }))
+  check('equipment alternatives: a hangboard is enough for a dead hang', hasEquipment(SKILL_BY_ID.get('pull-dead-hang'), { hangboard: true }))
+  check('skills without equipment are always visible', hasEquipment(SKILL_BY_ID.get('push-full-pushup'), {}))
+  check('visible but missing prerequisites = locked', displayState(pullup, none, { 'pullup-bar': true }) === 'locked')
+  check('roots start available', displayState(SKILL_BY_ID.get('pull-doorframe-row'), none, {}) === 'available')
+  const practiced = one([S(d(0), [timed('pull-doorframe-row', 120)])])
+  check('logging once = practicing', displayState(SKILL_BY_ID.get('pull-doorframe-row'), practiced, {}) === 'practicing')
+  check('totals add up', (() => { const t = treeTotals(none, {}); return t.hidden + t.locked + t.available + t.practicing + t.mastered === SKILLS.length })())
+  check('tree omits hidden skills', buildTree(none, {}).every((g) => g.skills.every((e) => e.state !== 'hidden')))
+  check('prerequisite closure includes the skill and its chain', (() => {
+    const c = prereqClosure('push-one-arm-pushup'); return c.has('push-one-arm-pushup') && c.has('push-wall-pushup') && c.size === 6
+  })())
+}
+
+// ===========================================================================
+group('Plan: slot resolution')
+{
+  const seeds = placement(d(0), SEED_PLACEMENTS)
+  const ctx = (sessions, owned = {}, today = TODAY) => ({ derived: one(sessions), owned, today })
+  const slot = (line) => ({ line, pin: null })
+  const ph = resolveSlot(slot('push-horizontal'), ctx([seeds]))
+  check('picks the first unmastered skill in the line', ph.status === 'progress' && ph.primary.id === 'push-diamond-pushup')
+  check('mixes in: previous variation stays as back-off', ph.backoff?.id === 'push-full-pushup')
+  const X = 'push-diamond-pushup'
+  const three = [S(d(1), [timed(X, 100)]), S(d(2), [timed(X, 90)]), S(d(3), [timed(X, 95)])]
+  check('back-off drops after 3 completed attempts', resolveSlot(slot('push-horizontal'), ctx([seeds, ...three])).backoff === null)
+  const struggling = [...three, S(d(4), [timed(X, 0, 'hard', false)]), S(d(5), [timed(X, 0, 'hard', false)])]
+  check('2 failures in a row bring the back-off back', resolveSlot(slot('push-horizontal'), ctx([seeds, ...struggling])).backoff?.id === 'push-full-pushup')
+  check('no back-off at the start of a line', resolveSlot(slot('pull-horizontal'), ctx([])).backoff === null)
+  check('no bar: vertical pull uses the floor substitute', resolveSlot(slot('pull-vertical'), ctx([])).primary.id === 'pull-sliding-pulldown')
+  check('with a bar the substitute drops out', resolveSlot(slot('pull-vertical'), ctx([], { 'pullup-bar': true })).primary.id === 'pull-dead-hang')
+  check('no bar: lock-off slot starts down the table-row-hold route', resolveSlot(slot('lockoff'), ctx([])).primary?.id === 'pull-doorframe-row')
+  check('a locked line skill routes through its missing prerequisite',
+    resolveSlot(slot('pull-vertical'), ctx([placement(d(0), ['pull-negative-pullup'])], { 'pullup-bar': true })).primary.id === 'pull-doorframe-row')
+  const blocked = resolveSlot(slot('push-dip'), ctx([placement(d(0), ['push-bench-dip'])], { rings: true }))
+  check('blocked when the route needs equipment you lack', blocked.status === 'blocked' && blocked.needs[0].id === 'push-bar-dip')
+  const maint = resolveSlot(slot('legs-calf'), ctx([placement(d(0), ['legs-single-calf-raise'])]))
+  check('all mastered = maintenance on the hardest', maint.status === 'maintenance' && maint.primary.id === 'legs-single-calf-raise')
+  check('no equipment for any skill = empty', resolveSlot(slot('fingers'), ctx([])).status === 'empty')
+  const hb = { hangboard: true }
+  const yesterday = [placement(d(0), ['pull-dead-hang']), S(addDays(TODAY, -1), [hang('fing-repeaters-assisted')])]
+  check('finger slot rests inside the 48h gap', resolveSlot(slot('fingers'), ctx(yesterday, hb)).status === 'resting')
+  check('finger slot trains the current stage', resolveSlot(slot('fingers'), ctx(yesterday, hb, addDays(TODAY, 1))).primary.id === 'fing-repeaters-assisted')
+  check('a pinned slot trains the pin', resolveSlot({ line: 'mobility', pin: 'legs-jump-squat' }, ctx([])).primary.id === 'legs-jump-squat')
+  check('a pin needing missing equipment is empty', resolveSlot({ line: 'mobility', pin: 'pull-pullup' }, ctx([])).status === 'empty')
+  check('unknown line', resolveSlot(slot('nope'), ctx([])).status === 'unknown')
+  check('line skills drop substitutes and gated skills', lineSkills(LINE_BY_ID.get('pull-vertical'), {}).map((s) => s.id).join() === 'pull-sliding-pulldown')
+}
+
+group('Plan: rotation')
+{
+  const plan = structuredClone(DEFAULT_HOME_PLAN)
+  const at = (sessions, today = TODAY) => nextPlanDay(plan, sessions, 'home', today)?.id
+  check('no sessions → day 1', at([]) === 'd1')
+  check('after day 1 → day 2', at([S(d(0), [], { planDay: 'd1' })]) === 'd2')
+  check('after the last day → wraps to day 1', at([S(d(0), [], { planDay: 'd3' })]) === 'd1')
+  check('order is by day, not log order', at([S(d(5), [], { planDay: 'd2' }), S(d(1), [], { planDay: 'd1' })]) === 'd3')
+  check('an open session this week stays current', at([S(d(0), [], { planDay: 'd1' }), S(TODAY, [], { planDay: 'd2', closed: false })]) === 'd2')
+  check('an open session from last week counts as done', at([S('2026-11-28', [], { planDay: 'd2', closed: false })]) === 'd3')
+  check('gym sessions don’t move the home rotation', at([S(d(0), [], { planDay: 'd1' }), S(d(1), [], { planDay: 'd2', loc: 'gym' })]) === 'd2')
+  check('placement sessions don’t move the rotation', at([placement(d(3), ['legs-squat'])]) === 'd1')
+  check('deleted rotation days are skipped back to the last known one',
+    at([S(d(0), [], { planDay: 'd2' }), S(d(1), [], { planDay: 'gone' })]) === 'd3')
+  check('openSession ignores closed sessions', openSession([S(TODAY, [])], 'home', TODAY) === null)
+}
+
+// ===========================================================================
+group('Weekly goals')
+{
+  const plan = structuredClone(DEFAULT_HOME_PLAN) // 3 days × 5 slots, perWeek 3
+  const wk = (sessions, extra = {}) => weekProgress({ plan, sessions, loc: 'home', today: TODAY, ...extra })
+  const e = (slot) => timed('push-full-pushup', 60, 'right', true, slot)
+  const a = wk([])
+  check('empty week: 3 rotation days to do', a.logged === 0 && a.remaining.length === 15 && a.fraction === 0)
+  check('remaining starts at the next rotation day', a.remaining[0].dayId === 'd1' && a.remaining[5].dayId === 'd2')
+  check('week runs Monday–Sunday', a.weekStart === MON && a.weekEnd === '2026-12-06')
+  const b = wk([S(MON, [e(0), e(1), e(2), e(0)], { planDay: 'd1' })])
+  check('a slot counts once even with a back-off entry', b.logged === 3)
+  check('a finished session leaves the next days to do', b.remaining.length === 10 && b.remaining[0].dayId === 'd2')
+  check('ring fraction = logged ÷ (logged + to do)', near(b.fraction, 3 / 13))
+  const c = wk([S(MON, [0, 1, 2, 3, 4].map(e), { planDay: 'd1' }), S(TODAY, [e(0)], { planDay: 'd2', closed: false })])
+  check('an open session’s unlogged slots come first',
+    c.remaining.slice(0, 4).every((r) => r.dayId === 'd2' && r.sessionId) && c.remaining[4].dayId === 'd3')
+  check('open session counts as one of the week’s sessions', c.logged === 6 && c.remaining.length === 9 && c.total === 15)
+  const d0 = wk([S('2026-11-29', [0, 1, 2, 3, 4].map(e), { planDay: 'd1' })])
+  check('last week’s sessions don’t count, but the rotation continues', d0.logged === 0 && d0.remaining[0].dayId === 'd2')
+  const done = wk(['d1', 'd2', 'd3'].map((id, i) => S(addDays(MON, i), [0, 1, 2, 3, 4].map(e), { planDay: id })))
+  check('target met: nothing left, ring full', done.remaining.length === 0 && done.fraction === 1)
+  check('no goal and nothing done = no ring', weekProgress({ plan: { perWeek: 0, days: [] }, sessions: [], loc: 'gym', today: TODAY }).fraction === null)
+  check('slots that can’t be trained are left out', wk([], { doable: (slot) => slot.line !== 'mobility' }).remaining.length === 13)
+}
+
+// ===========================================================================
+group('Storage and migration')
 const storage = await import('../js/storage.js')
-window.localStorage.removeItem('calisthenicshelp:state')
-check('empty storage gives defaults', (() => {
-  const s = storage.load()
-  return s.schemaVersion === 1 && Object.keys(s.skills).length === 0
-})())
-check('saved state round trips', (() => {
-  storage.save({ schemaVersion: 1, skills: { 'push-wall-pushup': { status: 'mastered', updated: '2026-12-05' } }, settings: { category: 'pull' } })
-  const s = storage.load()
-  return s.skills['push-wall-pushup'].status === 'mastered' && s.settings.category === 'pull'
-})())
-check('junk statuses are dropped on load', (() => {
-  storage.save({ schemaVersion: 1, skills: { a: { status: 'wat' }, b: null, 'push-wall-pushup': { status: 'practicing' } }, settings: {} })
-  const s = storage.load()
-  return !('a' in s.skills) && !('b' in s.skills) && s.skills['push-wall-pushup'].status === 'practicing'
-})())
-check('corrupt json falls back to defaults', (() => {
-  window.localStorage.setItem('calisthenicshelp:state', '{not json')
-  const s = storage.load()
-  return Object.keys(s.skills).length === 0
-})())
-storage.clear()
+{
+  localStorage.removeItem(STATE_KEY)
+  const fresh = storage.load(TODAY)
+  check('empty storage gives v2 defaults', fresh.schemaVersion === 2 && fresh.settings.units === 'lb')
+  check('defaults seed the placement tests', fresh.training.sessions.length === 1 && fresh.training.sessions[0].entries.length === 5)
+  check('first run is reported as empty', storage.loadStatus() === 'empty')
+  check('defaults hold the default home plan', fresh.training.plans.home.days.length === 3 && fresh.training.plans.home.perWeek === 3)
 
-// --- state actions --------------------------------------------------------
-const state = await import('../js/state.js')
-check('setting a status persists and derives xp', (() => {
-  state.setSkillStatus('push-wall-pushup', 'mastered')
-  return totalXp(state.getProgress()) === 50 && storage.load().skills['push-wall-pushup'].status === 'mastered'
-})())
-check('same status again clears it', (() => {
-  state.setSkillStatus('push-wall-pushup', 'mastered')
-  return totalXp(state.getProgress()) === 0 && !('push-wall-pushup' in storage.load().skills)
-})())
-check('practicing then mastering replaces, not stacks', (() => {
-  state.setSkillStatus('push-wall-pushup', 'practicing')
-  const practicing = totalXp(state.getProgress())
-  state.setSkillStatus('push-wall-pushup', 'mastered')
-  return practicing === 15 && totalXp(state.getProgress()) === 50
-})())
-check('subscribers fire on change', (() => {
+  localStorage.setItem(STATE_KEY, JSON.stringify({
+    schemaVersion: 1,
+    skills: {
+      'pull-dead-hang': { status: 'mastered', updated: '2026-11-01' },
+      'core-hollow-hold': { status: 'practicing', updated: '2026-11-02' },
+      'legs-split-squat': { status: 'mastered', updated: null },
+    },
+    settings: { category: 'pull' },
+  }))
+  const v1 = storage.load(TODAY)
+  const v1d = derive(v1.training)
+  check('v1 data is reported as migrated', storage.loadStatus() === 'migrated')
+  check('v1 → v2: mastered statuses become placement tests',
+    v1d.mastered.has('pull-dead-hang') && v1d.tested.get('pull-dead-hang') === '2026-11-01' && v1d.mastered.has('legs-split-squat'))
+  check('v1 → v2: practicing statuses are dropped', !v1d.mastered.has('core-hollow-hold') && (v1d.evals.get('core-hollow-hold').attempts === 0))
+  check('v1 → v2: seeds added too', SEED_PLACEMENTS.every((id) => v1d.mastered.has(id)))
+  check('v1 → v2: settings kept', v1.settings.category === 'pull' && v1.schemaVersion === 2 && !('skills' in v1))
+  check('missing schemaVersion is read as v1',
+    derive(storage.migrate({ skills: { 'legs-squat': { status: 'mastered' } } }, TODAY).training).tested.has('legs-squat'))
+
+  const state = storage.defaultState(TODAY)
+  state.settings.units = 'kg'
+  state.training.equipment.home = { 'pullup-bar': true }
+  state.training.sessions.push(S(TODAY, [timed('push-full-pushup', 61, 'easy', true, 0)], { planDay: 'd1' }))
+  storage.save(state)
+  const back = storage.load(TODAY)
+  const entry = back.training.sessions[1]?.entries[0]
+  check('v2 round trip keeps settings, equipment and the log',
+    back.settings.units === 'kg' && back.training.equipment.home['pullup-bar'] === true
+      && entry?.durationSec === 61 && entry.rating === 'easy' && entry.slot === 0)
+  storage.save(back)
+  check('load → save → load is stable', JSON.stringify(storage.load(TODAY)) === JSON.stringify(back))
+  check('current data is reported as current', storage.loadStatus() === 'current')
+
+  const junk = storage.migrate({
+    schemaVersion: 2,
+    training: {
+      equipment: { home: { 'pullup-bar': 'yes', rings: true } },
+      sessions: [
+        { id: 'a', day: 'not-a-day', entries: [] },
+        { day: TODAY, entries: [] },
+        { id: 'b', day: TODAY, loc: 'mars', entries: [{ exercise: 'legs-squat', mode: 'teleport' }, { exercise: 'legs-squat', mode: 'timed', completed: true, durationSec: -5 }] },
+        { id: 'b', day: TODAY, entries: [] },
+      ],
+      plans: { home: { perWeek: 99, days: [{ id: 'x', slots: [{ line: 'mobility' }, { nope: 1 }] }] } },
+    },
+    settings: { units: 'stone' },
+  }, TODAY)
+  check('junk sessions are dropped', junk.training.sessions.length === 1 && junk.training.sessions[0].loc === 'home')
+  check('junk entries are dropped, bad numbers cleared',
+    junk.training.sessions[0].entries.length === 1 && junk.training.sessions[0].entries[0].durationSec === null)
+  check('only true equipment flags survive', JSON.stringify(junk.training.equipment.home) === '{"rings":true}')
+  check('bad plan values fall back', junk.training.plans.home.perWeek === 3 && junk.training.plans.home.days[0].slots.length === 1)
+  check('unknown units fall back to lb', junk.settings.units === 'lb')
+
+  localStorage.setItem(STATE_KEY, '{not json')
+  check('corrupt json falls back to defaults', storage.load(TODAY).training.sessions.length === 1)
+  check('corrupt data is reported, so it isn’t overwritten on start', storage.loadStatus() === 'corrupt')
+  check('a future schema never throws', storage.migrate({ schemaVersion: 99, training: 'what' }, TODAY).schemaVersion === 2)
+  check('garbage roots give defaults', storage.migrate([1, 2], TODAY).training.sessions.length === 1 && storage.migrate(null).schemaVersion === 2)
+}
+
+group('Export and import')
+const transfer = await import('../js/transfer.js')
+{
+  const state = storage.defaultState(TODAY)
+  state.training.sessions.push(S(d(3), [timed('push-full-pushup', 61)]), S(d(5), [timed('push-full-pushup', 59)]))
+  const file = transfer.buildExport(state, TODAY)
+  check('export file name matches the gitignored pattern', file.filename === 'calisthenicshelp-backup-2026-12-05.json')
+  const parsed = transfer.parseImport(file.text, TODAY)
+  check('export → import round trips', parsed.ok && JSON.stringify(parsed.state) === JSON.stringify(storage.migrate(state, TODAY)))
+  check('import summary counts training sessions only',
+    parsed.summary.sessions === 2 && parsed.summary.entries === 2 && parsed.summary.firstDay === d(3) && parsed.summary.lastDay === d(5))
+  check('a bare state object is accepted', transfer.parseImport(JSON.stringify(state), TODAY).ok)
+  const old = transfer.parseImport(JSON.stringify({ schemaVersion: 1, skills: { 'legs-squat': { status: 'mastered' } }, settings: {} }), TODAY)
+  check('a v1 export is migrated on import', old.ok && old.fromVersion === 1 && derive(old.state.training).tested.has('legs-squat'))
+  check('invalid JSON is rejected', !transfer.parseImport('{oops', TODAY).ok)
+  check('another app’s file is rejected', !transfer.parseImport(JSON.stringify({ app: 'other', state }), TODAY).ok)
+  check('a newer schema is rejected', !transfer.parseImport(JSON.stringify({ ...state, schemaVersion: 3 }), TODAY).ok)
+  check('arrays and empty objects are rejected',
+    !transfer.parseImport('[]', TODAY).ok && !transfer.parseImport('{}', TODAY).ok && !transfer.parseImport('{"schemaVersion":2}', TODAY).ok)
+}
+
+group('State actions')
+{
+  localStorage.setItem(STATE_KEY, JSON.stringify({ schemaVersion: 1, skills: { 'legs-squat': { status: 'mastered', updated: '2026-11-01' } }, settings: {} }))
+  localStorage.removeItem(BACKUP_KEY)
+  const st = await import('../js/state.js')
+  check('a migration is saved on start-up', JSON.parse(localStorage.getItem(STATE_KEY)).schemaVersion === 2)
+  st.resetAll(TODAY)
+  check('reset gives seeded defaults', st.getDerived().mastered.has('push-full-pushup') && st.getTraining().sessions.length === 1)
   let hits = 0
-  const off = state.subscribe(() => { hits += 1 })
-  state.setSkillStatus('pull-dead-hang', 'practicing')
+  const off = st.subscribe(() => { hits += 1 })
+  const sid = st.startSession('home', 'd1', TODAY)
+  st.addEntry(sid, timed('pull-doorframe-row', 120, 'right', true, 0))
   off()
-  state.setSkillStatus('pull-dead-hang', 'practicing')
-  return hits === 1
-})())
-check('reset clears everything', (() => {
-  state.resetAll()
-  return totalXp(state.getProgress()) === 0 && Object.keys(storage.load().skills).length === 0
-})())
-storage.clear()
+  check('subscribers fire on each change', hits === 2)
+  check('a logged entry derives practicing + XP', st.getDerived().evals.get('pull-doorframe-row').attempts === 1 && totalXp(st.getDerived()) > 0)
+  check('entries persist', storage.load(TODAY).training.sessions.find((s) => s.id === sid)?.entries.length === 1)
+  const sid2 = st.startSession('home', 'd2', TODAY)
+  check('starting a session closes the open one', st.getTraining().sessions.find((s) => s.id === sid).closed && !st.getTraining().sessions.find((s) => s.id === sid2).closed)
+  st.closeSession(sid2)
+  check('closing a session persists', storage.load(TODAY).training.sessions.find((s) => s.id === sid2).closed)
+  st.logPlacementTest('hb-crow', true, TODAY)
+  check('a placement test from the app masters the skill', st.getDerived().mastered.has('hb-crow'))
+  st.setEquipment('home', 'pullup-bar', true)
+  check('equipment toggles persist', storage.load(TODAY).training.equipment.home['pullup-bar'] === true)
+  st.setEquipment('home', 'pullup-bar', false)
+  check('equipment toggles off', !('pullup-bar' in storage.load(TODAY).training.equipment.home))
+  st.startTimer({ sessionId: sid2, slot: 0, exercise: 'legs-squat' }, 1000)
+  check('the running timer is stored', storage.load(TODAY).training.activeTimer?.startedAt === 1000)
+  check('stopping returns elapsed seconds', st.stopTimer(96400) === 95 && st.getTraining().activeTimer === null)
+  const before = st.getTraining().sessions.length
+  st.importState(storage.defaultState(TODAY))
+  check('import replaces state', st.getTraining().sessions.length === 1)
+  check('import keeps a backup of what it replaced', storage.loadBackup(TODAY)?.training.sessions.length === before)
+}
 
+restore()
 const verdict = document.getElementById('verdict')
 verdict.className = failures ? 'fail' : 'pass'
-verdict.textContent = failures
-  ? `${failures} FAILURE(S)`
-  : `ALL ${results.children.length} CHECKS PASSED`
+verdict.textContent = failures ? `${failures} FAILURE(S) of ${total}` : `ALL ${total} CHECKS PASSED`
 </script>
 </body>
 </html>

@@ -19,6 +19,9 @@
   --accent-legs: #4ade80;
   --accent-hand-balance: #c084fc;
   --accent-straight-arm: #22d3ee;
+  --accent-shoulder: #fb923c;
+  --accent-mobility: #a3e635;
+  --accent-fingers: #f472b6;
 
   --radius: 12px;
   --tap: 44px;
@@ -254,29 +257,6 @@ body {
   color: var(--text-faint);
 }
 .skill__needs { font-style: italic; }
-
-.skill__actions {
-  display: flex;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.action {
-  flex: 1;
-  min-height: var(--tap);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--bg-sunken);
-  color: var(--text-dim);
-  font: inherit;
-  font-size: 14px;
-  cursor: pointer;
-}
-.action:active { transform: translateY(1px); }
-
-.action--on { color: var(--bg); font-weight: 600; }
-.skill__actions .action[data-action="practicing"].action--on { background: var(--warn); border-color: var(--warn); }
-.skill__actions .action[data-action="mastered"].action--on { background: var(--good); border-color: var(--good); }
 
 /* ------------------------------------------------------- footer/toast --- */
 

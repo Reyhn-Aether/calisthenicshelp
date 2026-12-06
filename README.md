@@ -11,9 +11,12 @@ the deployable site.
 
 ## Status
 
-Phase 1 is done: 62 skills across six categories, prerequisite-gated unlocks,
-XP and levels, and an installable offline shell. Phase 2a (home training
-engine) is next.
+Phase 1 is done, and so is the engine half of Phase 2a: 98 skills across nine
+categories, equipment gating, progression lines, placement tests, the speed
+and hold rules, the hangboard protocol, slow log-derived XP, weekly goals and
+JSON export/import logic, all covered by the selftest page. The tree now
+advances only from logged practice. Phase 2a-UI (logging, rings, timer and the
+rest of the screens) is next.
 
 ## Goal
 
@@ -99,11 +102,11 @@ Install and offline behaviour are only fully exercised over HTTPS or
 
 `tools/` is not shipped — nothing there is cached by the service worker.
 
-- `tools/selftest.html` — open it on the local server to run the checks for XP,
-  levels, unlock rules, date keys and storage. It prints a pass/fail list.
-- `tools/check_skills.py` — validates `js/data/skills.js` for duplicate ids,
-  dangling prerequisites and tier ordering. Needs Python, which the selftest
-  page does not.
+- `tools/selftest.html` — open it on the local server to run every check: the
+  skill data (ids, prerequisites, tiers, equipment, lines, how-to text), the
+  progression, XP, plan and weekly-goal rules, migration, export/import and
+  storage. It prints a pass/fail list, and puts back any real local data it
+  touched.
 
 ## Deploying
 

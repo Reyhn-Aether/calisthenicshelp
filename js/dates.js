@@ -22,3 +22,29 @@ export function formatDayKey(key) {
     day: 'numeric', month: 'short', year: 'numeric',
   })
 }
+
+/** Local Date at noon for a day key (noon keeps DST shifts off the date). */
+export function parseDayKey(key) {
+  const [y, m, d] = key.split('-').map(Number)
+  return new Date(y, m - 1, d, 12)
+}
+
+/** The day key `n` days after `key` (negative goes back). */
+export function addDays(key, n) {
+  const date = parseDayKey(key)
+  date.setDate(date.getDate() + n)
+  return dayKey(date)
+}
+
+/** Whole days from `a` to `b` (positive when b is later). DST-safe. */
+export function daysBetween(a, b) {
+  const [ay, am, ad] = a.split('-').map(Number)
+  const [by, bm, bd] = b.split('-').map(Number)
+  return Math.round((Date.UTC(by, bm - 1, bd) - Date.UTC(ay, am - 1, ad)) / 86400000)
+}
+
+/** Day key of the first day of the week containing `key`. 1 = Monday. */
+export function weekStartKey(key, weekStart = 1) {
+  const back = (parseDayKey(key).getDay() - weekStart + 7) % 7
+  return addDays(key, -back)
+}

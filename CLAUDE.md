@@ -136,6 +136,10 @@ place (`js/rules.js` or the data modules), never a literal buried in logic.
   one stays as a back-off finisher until the new one has 3 completed attempts.
   Two failed (not completed) attempts in a row bring the previous variation
   back as a back-off.
+- **Untimed rep work.** Skills flagged `untimed` in the data (slow eccentrics,
+  kick-up practice, skin the cat, shoulder-rehab and mobility drills) skip the
+  speed rule, because timing them rewards rushing. They progress on completion:
+  completed = target met; mastered = completed and rated easy, twice in a row.
 - **Holds progress on duration, not speed.** Prescribed seconds per set =
   min(goal, worst set last time + 5s). Mastered = every set at the goal and
   rated easy, twice in a row.

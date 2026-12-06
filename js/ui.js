@@ -1,13 +1,12 @@
 // Rendering and event wiring. Reads state, writes through the state actions,
 // and re-renders whole sections rather than patching nodes in handlers.
 
-import { CATEGORIES, SKILLS } from './data/skills.js'
-import {
-  getProgress, getState, resetAll, setSetting, setSkillStatus, subscribe,
-} from './state.js'
+import { CATEGORIES } from './data/skills.js'
+import { ownedAnywhere } from './equipment.js'
+import { getDerived, getState, getTraining, resetAll, setSetting, subscribe } from './state.js'
 import { storageError } from './storage.js'
-import { buildTree, isUnlocked, statusOf, treeTotals } from './tree.js'
-import { levelFromXp, maxXp, skillXp, totalXp } from './xp.js'
+import { buildTree, treeTotals } from './tree.js'
+import { levelFromXp, skillXp, totalXp } from './xp.js'
 
 const ALL = 'all'
 
@@ -24,6 +23,8 @@ function el(tag, { className, text, attrs, children } = {}) {
 /** A skill's standard, as one short line. */
 export function formatGoal(goal) {
   if (!goal) return ''
+  if (goal.type === 'hang') return `Hangboard protocol, stage ${goal.stage}`
+  if (goal.type === 'hold' && goal.side === 'each') return `${goal.sets} × ${goal.seconds}s hold each side`
   if (goal.type === 'hold') return `${goal.sets} × ${goal.seconds}s hold`
   if (goal.type === 'each') return `${goal.sets} × ${goal.reps} each side`
   return `${goal.sets} × ${goal.reps} reps`
@@ -47,10 +48,10 @@ function activeCategory() {
 // --------------------------------------------------------------- header ----
 
 function renderHeader() {
-  const progress = getProgress()
-  const xp = totalXp(progress)
+  const derived = getDerived()
+  const xp = totalXp(derived)
   const level = levelFromXp(xp)
-  const totals = treeTotals(progress)
+  const totals = treeTotals(derived, ownedAnywhere(getTraining()))
 
   refs.level.textContent = String(level.level)
   refs.xpTotal.textContent = `${xp.toLocaleString()} XP`
@@ -64,16 +65,19 @@ function renderHeader() {
   )
   refs.summary.textContent =
     `${totals.mastered} mastered · ${totals.practicing} practicing · ` +
-    `${totals.available} unlocked · ${totals.locked} locked · ` +
-    `${Math.round((xp / maxXp()) * 100)}% of the tree`
+    `${totals.available} unlocked · ${totals.locked} locked` +
+    (totals.hidden ? ` · ${totals.hidden} need equipment` : '')
+}
+
+function currentTree() {
+  return buildTree(getDerived(), ownedAnywhere(getTraining()))
 }
 
 // ---------------------------------------------------------------- chips ----
 
 function renderChips() {
   const current = activeCategory()
-  const progress = getProgress()
-  const tree = buildTree(progress)
+  const tree = currentTree().filter((group) => group.total > 0)
   refs.chips.replaceChildren(
     chip({ id: ALL, name: 'All', count: null }, current),
     ...tree.map((group) =>
@@ -106,10 +110,9 @@ function chip(item, current, accent) {
 // ----------------------------------------------------------------- tree ----
 
 function renderTree() {
-  const progress = getProgress()
   const current = activeCategory()
-  const tree = buildTree(progress).filter(
-    (group) => current === ALL || group.category.id === current,
+  const tree = currentTree().filter(
+    (group) => group.total > 0 && (current === ALL || group.category.id === current),
   )
   refs.tree.replaceChildren(...tree.map(categorySection))
 }
@@ -171,31 +174,7 @@ function skillCard({ skill, state, missing }) {
   }
 
   card.append(el('p', { className: 'skill__cue', text: skill.cue }))
-
-  const status = statusOf(getProgress(), skill.id)
-  card.append(
-    el('div', {
-      className: 'skill__actions',
-      children: [
-        actionButton(skill.id, 'practicing', 'Practicing', status === 'practicing'),
-        actionButton(skill.id, 'mastered', 'Mastered', status === 'mastered'),
-      ],
-    }),
-  )
   return card
-}
-
-function actionButton(id, action, label, on) {
-  return el('button', {
-    className: 'action' + (on ? ' action--on' : ''),
-    text: label,
-    attrs: {
-      type: 'button',
-      'data-action': action,
-      'data-id': id,
-      'aria-pressed': String(on),
-    },
-  })
 }
 
 // ---------------------------------------------------------------- toast ----
@@ -209,34 +188,6 @@ function toast(message) {
 
 // --------------------------------------------------------------- events ----
 
-function unlockedIds(progress) {
-  return new Set(SKILLS.filter((skill) => isUnlocked(skill, progress)).map((s) => s.id))
-}
-
-function onTreeClick(event) {
-  const button = event.target.closest('button[data-action]')
-  if (!button) return
-  const { id, action } = button.dataset
-  const before = unlockedIds(getProgress())
-  const xpBefore = totalXp(getProgress())
-
-  const next = setSkillStatus(id, action)
-
-  const progress = getProgress()
-  const fresh = SKILLS.filter(
-    (skill) => !before.has(skill.id) && isUnlocked(skill, progress),
-  )
-  const gained = totalXp(progress) - xpBefore
-
-  if (fresh.length) {
-    toast(`Unlocked ${fresh.map((skill) => skill.name).join(', ')}`)
-  } else if (gained > 0) {
-    toast(`+${gained} XP`)
-  } else if (next === null) {
-    toast(`${gained} XP`)
-  }
-}
-
 function onChipClick(event) {
   const button = event.target.closest('button[data-category]')
   if (!button) return
@@ -245,7 +196,7 @@ function onChipClick(event) {
 }
 
 function onReset() {
-  const ok = window.confirm('Reset all skill progress? This cannot be undone.')
+  const ok = window.confirm('Reset all training data, including your log? This cannot be undone.')
   if (!ok) return
   resetAll()
   toast('Progress reset')
@@ -280,7 +231,6 @@ export function init() {
     reset: document.getElementById('resetButton'),
   }
 
-  refs.tree.addEventListener('click', onTreeClick)
   refs.chips.addEventListener('click', onChipClick)
   refs.reset.addEventListener('click', onReset)
   subscribe(renderAll)

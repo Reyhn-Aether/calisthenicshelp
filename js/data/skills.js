@@ -11,20 +11,30 @@
 //            cross-category ones (a gate from another line) may be any tier.
 //   requires ids that must be mastered before this unlocks. [] = open from
 //            the start. May point into another category (hand balance needs push).
-//   goal     the standard this skill is "mastered" at. Display only in Phase 1;
-//            Phase 2's logger checks against it.
+//   goal     the prescription, and the standard it is mastered at.
 //   cue      one short form note, the thing most worth remembering.
 //   xp       optional override of the tier's XP value. Use it where tier
 //            understates difficulty — a category's first skill that is gated
 //            behind another line is nobody's beginner move.
+//   equip    optional equipment, as alternatives: [['pullup-bar'], ['rings']]
+//            means a bar or rings. Each inner list must all be owned. Omitted
+//            means no equipment. Ids come from data/equipment.js.
+//   untimed  optional. Rep work where speed is the wrong goal (slow
+//            eccentrics, rehab and mobility drills): it progresses on
+//            completion and an easy rating, with no stopwatch target.
+//
+// Form steps and common mistakes live in data/howto.js, keyed by skill id.
 
 export const CATEGORIES = [
   { id: 'push', name: 'Push', accent: '--accent-push' },
   { id: 'pull', name: 'Pull', accent: '--accent-pull' },
   { id: 'core', name: 'Core', accent: '--accent-core' },
   { id: 'legs', name: 'Legs', accent: '--accent-legs' },
+  { id: 'shoulder', name: 'Shoulder Health', accent: '--accent-shoulder' },
+  { id: 'mobility', name: 'Mobility', accent: '--accent-mobility' },
   { id: 'hand-balance', name: 'Hand Balance', accent: '--accent-hand-balance' },
   { id: 'straight-arm', name: 'Straight Arm', accent: '--accent-straight-arm' },
+  { id: 'fingers', name: 'Fingers', accent: '--accent-fingers' },
 ]
 
 // Default XP for mastering a skill, by tier. Deeper skills are worth more, so
@@ -33,9 +43,11 @@ export const CATEGORIES = [
 export const XP_BY_TIER = { 1: 50, 2: 75, 3: 110, 4: 160, 5: 240, 6: 350, 7: 500 }
 
 // goal shapes:
-//   { type: 'reps',  sets, reps }        total reps per set
-//   { type: 'each',  sets, reps }        reps per side
-//   { type: 'hold',  sets, seconds }     static hold
+//   { type: 'reps',  sets, reps }                  total reps per set
+//   { type: 'each',  sets, reps }                  reps per side
+//   { type: 'hold',  sets, seconds }               static hold
+//   { type: 'hold',  sets, seconds, side: 'each' } hold per side (log the weaker side)
+//   { type: 'hang',  stage }                       hangboard stage; protocol in data/hangboard.js
 
 export const SKILLS = [
   // ---------------------------------------------------------------- Push ----
@@ -77,11 +89,13 @@ export const SKILLS = [
   {
     id: 'push-bar-dip', name: 'Parallel Bar Dip', category: 'push', tier: 4,
     requires: ['push-bench-dip'], goal: { type: 'reps', sets: 3, reps: 10 },
+    equip: [['dip-bars']],
     cue: 'Depth to upper arms parallel, no deeper at first.',
   },
   {
     id: 'push-ring-dip', name: 'Ring Dip', category: 'push', tier: 5,
     requires: ['push-bar-dip'], goal: { type: 'reps', sets: 3, reps: 8 },
+    equip: [['rings']],
     cue: 'Rings turned out at the top.',
   },
   {
@@ -94,46 +108,55 @@ export const SKILLS = [
   {
     id: 'pull-dead-hang', name: 'Dead Hang', category: 'pull', tier: 1,
     requires: [], goal: { type: 'hold', sets: 3, seconds: 45 },
+    equip: [['pullup-bar'], ['rings'], ['hangboard']],
     cue: 'Relax into it, but keep shoulders active, not slack.',
   },
   {
     id: 'pull-aussie-row', name: 'Australian Row', category: 'pull', tier: 2,
     requires: ['pull-dead-hang'], goal: { type: 'reps', sets: 3, reps: 15 },
+    equip: [['rings'], ['pullup-bar']],
     cue: 'Chest to the bar, body in one line.',
   },
   {
     id: 'pull-scapular-pull', name: 'Scapular Pull', category: 'pull', tier: 2,
     requires: ['pull-dead-hang'], goal: { type: 'reps', sets: 3, reps: 10 },
+    equip: [['pullup-bar'], ['rings']],
     cue: 'Arms stay straight — only the shoulder blades move.',
   },
   {
     id: 'pull-negative-pullup', name: 'Negative Pull-up', category: 'pull', tier: 3,
     requires: ['pull-scapular-pull'], goal: { type: 'reps', sets: 3, reps: 5 },
+    equip: [['pullup-bar'], ['rings']], untimed: true,
     cue: 'Five slow seconds down, every rep.',
   },
   {
     id: 'pull-pullup', name: 'Pull-up', category: 'pull', tier: 4,
-    requires: ['pull-negative-pullup', 'pull-aussie-row'], goal: { type: 'reps', sets: 3, reps: 8 },
+    requires: ['pull-negative-pullup', 'pull-table-row'], goal: { type: 'reps', sets: 3, reps: 8 },
+    equip: [['pullup-bar'], ['rings']],
     cue: 'Chin over the bar, full hang at the bottom.',
   },
   {
     id: 'pull-wide-pullup', name: 'Wide Pull-up', category: 'pull', tier: 5,
     requires: ['pull-pullup'], goal: { type: 'reps', sets: 3, reps: 8 },
+    equip: [['pullup-bar'], ['rings']],
     cue: 'Drive the elbows down, not back.',
   },
   {
     id: 'pull-archer-pullup', name: 'Archer Pull-up', category: 'pull', tier: 5,
     requires: ['pull-pullup'], goal: { type: 'each', sets: 3, reps: 5 },
+    equip: [['pullup-bar'], ['rings']],
     cue: 'Pull to one hand; the other arm guides only.',
   },
   {
     id: 'pull-one-arm-negative', name: 'One-Arm Negative', category: 'pull', tier: 6,
     requires: ['pull-archer-pullup'], goal: { type: 'each', sets: 3, reps: 3 },
+    equip: [['pullup-bar'], ['rings']], untimed: true,
     cue: 'Control the whole way; stop the set when it drops.',
   },
   {
     id: 'pull-one-arm-pullup', name: 'One-Arm Pull-up', category: 'pull', tier: 7,
     requires: ['pull-one-arm-negative'], goal: { type: 'each', sets: 2, reps: 1 },
+    equip: [['pullup-bar'], ['rings']],
     cue: 'Years, not months. Mind the elbows.',
   },
 
@@ -166,6 +189,7 @@ export const SKILLS = [
   {
     id: 'core-hanging-leg-raise', name: 'Hanging Leg Raise', category: 'core', tier: 4,
     requires: ['core-leg-raise', 'pull-dead-hang'], goal: { type: 'reps', sets: 3, reps: 10 },
+    equip: [['pullup-bar'], ['rings']],
     cue: 'No swing — pause at the bottom.',
   },
   {
@@ -223,6 +247,7 @@ export const SKILLS = [
   {
     id: 'legs-nordic-negative', name: 'Nordic Curl Negative', category: 'legs', tier: 3,
     requires: ['legs-split-squat'], goal: { type: 'reps', sets: 3, reps: 5 },
+    untimed: true,
     cue: 'Hips extended the whole way down. Hamstrings bite fast.',
   },
   {
@@ -270,6 +295,7 @@ export const SKILLS = [
   {
     id: 'hb-kickup', name: 'Handstand Kick-up', category: 'hand-balance', tier: 4,
     requires: ['hb-wall-handstand-back'], goal: { type: 'reps', sets: 3, reps: 10 },
+    untimed: true,
     cue: 'Learn the bail (pirouette out) before the entry.',
   },
   {
@@ -280,6 +306,7 @@ export const SKILLS = [
   {
     id: 'hb-wall-hspu-negative', name: 'Wall HSPU Negative', category: 'hand-balance', tier: 5,
     requires: ['hb-wall-handstand-chest', 'push-pike-pushup'], goal: { type: 'reps', sets: 3, reps: 5 },
+    untimed: true,
     cue: 'Slow down to the head; mats under you.',
   },
   {
@@ -302,26 +329,31 @@ export const SKILLS = [
   {
     id: 'sa-skin-the-cat', name: 'Skin the Cat', category: 'straight-arm', tier: 2, xp: 130,
     requires: ['pull-dead-hang'], goal: { type: 'reps', sets: 3, reps: 5 },
+    equip: [['pullup-bar'], ['rings']], untimed: true,
     cue: 'Go slowly into the stretch — this builds the shoulders for levers.',
   },
   {
     id: 'sa-tuck-back-lever', name: 'Tuck Back Lever', category: 'straight-arm', tier: 3,
     requires: ['sa-skin-the-cat'], goal: { type: 'hold', sets: 3, seconds: 20 },
+    equip: [['pullup-bar'], ['rings']],
     cue: 'Arms straight. Protract and keep the elbows locked.',
   },
   {
     id: 'sa-tuck-front-lever', name: 'Tuck Front Lever', category: 'straight-arm', tier: 3,
     requires: ['pull-pullup', 'core-hollow-hold'], goal: { type: 'hold', sets: 3, seconds: 20 },
+    equip: [['pullup-bar'], ['rings']],
     cue: 'Pull the bar towards your hips with straight arms.',
   },
   {
     id: 'sa-adv-tuck-back-lever', name: 'Adv. Tuck Back Lever', category: 'straight-arm', tier: 4,
     requires: ['sa-tuck-back-lever'], goal: { type: 'hold', sets: 3, seconds: 15 },
+    equip: [['pullup-bar'], ['rings']],
     cue: 'Open the hips, keep the knees tucked.',
   },
   {
     id: 'sa-adv-tuck-front-lever', name: 'Adv. Tuck Front Lever', category: 'straight-arm', tier: 4,
     requires: ['sa-tuck-front-lever'], goal: { type: 'hold', sets: 3, seconds: 15 },
+    equip: [['pullup-bar'], ['rings']],
     cue: 'Flat back, hips at shoulder height.',
   },
   {
@@ -332,11 +364,13 @@ export const SKILLS = [
   {
     id: 'sa-back-lever', name: 'Back Lever', category: 'straight-arm', tier: 5,
     requires: ['sa-adv-tuck-back-lever'], goal: { type: 'hold', sets: 3, seconds: 10 },
+    equip: [['pullup-bar'], ['rings']],
     cue: 'Straddle first, then close the legs over months.',
   },
   {
     id: 'sa-straddle-front-lever', name: 'Straddle Front Lever', category: 'straight-arm', tier: 5,
     requires: ['sa-adv-tuck-front-lever'], goal: { type: 'hold', sets: 3, seconds: 10 },
+    equip: [['pullup-bar'], ['rings']],
     cue: 'Wider straddle is easier — narrow it as it gets light.',
   },
   {
@@ -347,6 +381,7 @@ export const SKILLS = [
   {
     id: 'sa-front-lever', name: 'Front Lever', category: 'straight-arm', tier: 6,
     requires: ['sa-straddle-front-lever'], goal: { type: 'hold', sets: 3, seconds: 10 },
+    equip: [['pullup-bar'], ['rings']],
     cue: 'One line from heels to hands, parallel to the floor.',
   },
   {
@@ -358,5 +393,212 @@ export const SKILLS = [
     id: 'sa-full-planche', name: 'Full Planche', category: 'straight-arm', tier: 7,
     requires: ['sa-straddle-planche'], goal: { type: 'hold', sets: 2, seconds: 5 },
     cue: 'The long game. Patience beats intensity here.',
+  },
+
+  // ======================================================= Added in 2a ======
+
+  // ----------------------------------------------- Pull: no-bar substitutes ----
+  {
+    id: 'pull-doorframe-row', name: 'Doorframe Row', category: 'pull', tier: 1,
+    requires: [], goal: { type: 'reps', sets: 3, reps: 15 },
+    cue: 'Squeeze the shoulder blades together before the elbows bend.',
+  },
+  {
+    id: 'pull-table-row', name: 'Table Row', category: 'pull', tier: 2,
+    requires: ['pull-doorframe-row'], goal: { type: 'reps', sets: 3, reps: 12 },
+    cue: 'Test the table first. Chest to the edge, body rigid.',
+  },
+  {
+    id: 'pull-sliding-pulldown', name: 'Floor Slide Pulldown', category: 'pull', tier: 1,
+    requires: [], goal: { type: 'reps', sets: 3, reps: 10 },
+    cue: 'Pull with the lats — hands stay planted, body slides.',
+  },
+  {
+    id: 'pull-elevated-table-row', name: 'Feet-Elevated Table Row', category: 'pull', tier: 3,
+    requires: ['pull-table-row'], goal: { type: 'reps', sets: 3, reps: 10 },
+    cue: 'Feet on a chair, body flat — no hip sag at the top.',
+  },
+  {
+    id: 'pull-table-row-hold', name: 'Table Row Top Hold', category: 'pull', tier: 3,
+    requires: ['pull-table-row'], goal: { type: 'hold', sets: 3, seconds: 20 },
+    cue: 'Lock off at the top: chest at the edge, elbows tight.',
+  },
+
+  // -------------------------------------------------------- Pull: lock-offs ----
+  {
+    id: 'pull-flexed-arm-hang', name: 'Flexed-Arm Hang', category: 'pull', tier: 3,
+    requires: ['pull-scapular-pull'], goal: { type: 'hold', sets: 3, seconds: 20 },
+    equip: [['pullup-bar'], ['rings']],
+    cue: 'Chin above the bar, shoulders pulled down, not shrugged.',
+  },
+  {
+    id: 'pull-lockoff-90', name: '90° Lock-off', category: 'pull', tier: 5,
+    requires: ['pull-pullup', 'pull-flexed-arm-hang'], goal: { type: 'hold', sets: 3, seconds: 10 },
+    equip: [['pullup-bar'], ['rings']],
+    cue: 'Elbows at a right angle; hold still, don’t sink.',
+  },
+  {
+    id: 'pull-offset-lockoff', name: 'Offset Lock-off', category: 'pull', tier: 6,
+    requires: ['pull-lockoff-90', 'pull-archer-pullup'], goal: { type: 'hold', sets: 3, seconds: 8, side: 'each' },
+    equip: [['pullup-bar']],
+    cue: 'Top hand works, low hand on a towel only steadies.',
+  },
+  {
+    id: 'pull-one-arm-lockoff', name: 'One-Arm Lock-off', category: 'pull', tier: 7,
+    requires: ['pull-offset-lockoff'], goal: { type: 'hold', sets: 3, seconds: 5, side: 'each' },
+    equip: [['pullup-bar']],
+    cue: 'Start high and hold; lower slowly out of it, never drop.',
+  },
+
+  // --------------------------------------------------------- Core: tension ----
+  {
+    id: 'core-dead-bug', name: 'Dead Bug', category: 'core', tier: 1,
+    requires: [], goal: { type: 'each', sets: 3, reps: 10 }, untimed: true,
+    cue: 'Lower back stays pinned while the limbs move.',
+  },
+  {
+    id: 'core-side-plank', name: 'Side Plank', category: 'core', tier: 1,
+    requires: [], goal: { type: 'hold', sets: 3, seconds: 30, side: 'each' },
+    cue: 'Hips high and stacked — a straight line ear to ankle.',
+  },
+  {
+    id: 'core-arch-hold', name: 'Arch Hold', category: 'core', tier: 1,
+    requires: [], goal: { type: 'hold', sets: 3, seconds: 30 },
+    cue: 'Long body, glutes on, neck in line — reach, don’t crank.',
+  },
+  {
+    id: 'core-hollow-rock', name: 'Hollow Rock', category: 'core', tier: 2,
+    requires: ['core-hollow-hold'], goal: { type: 'reps', sets: 3, reps: 15 },
+    cue: 'Keep the hollow shape; the rock comes from the whole body.',
+  },
+
+  // ------------------------------------------------------------ Legs: hinge ----
+  {
+    id: 'legs-glute-bridge', name: 'Glute Bridge', category: 'legs', tier: 1,
+    requires: [], goal: { type: 'reps', sets: 3, reps: 20 },
+    cue: 'Drive through the heels; ribs down, no back arch.',
+  },
+  {
+    id: 'legs-single-leg-bridge', name: 'Single-Leg Glute Bridge', category: 'legs', tier: 2,
+    requires: ['legs-glute-bridge'], goal: { type: 'each', sets: 3, reps: 12 },
+    cue: 'Hips stay level — don’t let the free side drop.',
+  },
+  {
+    id: 'legs-cossack-squat', name: 'Cossack Squat', category: 'legs', tier: 2,
+    requires: ['legs-squat'], goal: { type: 'each', sets: 3, reps: 8 },
+    cue: 'Heel of the bent leg down; straight-leg toes point up.',
+  },
+
+  // -------------------------------------------------------- Shoulder Health ----
+  {
+    id: 'sh-scap-pushup', name: 'Scapular Push-up', category: 'shoulder', tier: 1,
+    requires: [], goal: { type: 'reps', sets: 3, reps: 12 }, untimed: true,
+    cue: 'Arms straight; only the shoulder blades move.',
+  },
+  {
+    id: 'sh-wall-slide', name: 'Wall Slide', category: 'shoulder', tier: 1,
+    requires: [], goal: { type: 'reps', sets: 3, reps: 12 }, untimed: true,
+    cue: 'Forearms on the wall; slide up without shrugging.',
+  },
+  {
+    id: 'sh-side-lying-er', name: 'Side-Lying External Rotation', category: 'shoulder', tier: 1,
+    requires: [], goal: { type: 'each', sets: 3, reps: 15 }, untimed: true,
+    cue: 'Elbow pinned to the side; rotate, don’t lift.',
+  },
+  {
+    id: 'sh-prone-ytw', name: 'Prone Y-T-W', category: 'shoulder', tier: 1,
+    requires: [], goal: { type: 'reps', sets: 3, reps: 8 }, untimed: true,
+    cue: 'Thumbs up, small lifts, shoulder blades lead.',
+  },
+  {
+    id: 'sh-reverse-snow-angel', name: 'Reverse Snow Angel', category: 'shoulder', tier: 2,
+    requires: ['sh-prone-ytw'], goal: { type: 'reps', sets: 3, reps: 10 }, untimed: true,
+    cue: 'Hands hover the whole arc; slow is the point.',
+  },
+  {
+    id: 'sh-band-pull-apart', name: 'Band Pull-apart', category: 'shoulder', tier: 2,
+    requires: ['sh-wall-slide'], goal: { type: 'reps', sets: 3, reps: 15 }, untimed: true,
+    equip: [['bands']],
+    cue: 'Straight arms, band to the chest, ribs stay down.',
+  },
+  {
+    id: 'sh-band-external-rotation', name: 'Band External Rotation', category: 'shoulder', tier: 2,
+    requires: ['sh-side-lying-er'], goal: { type: 'each', sets: 3, reps: 15 }, untimed: true,
+    equip: [['bands']],
+    cue: 'Towel between elbow and ribs; rotate out slowly.',
+  },
+  {
+    id: 'sh-band-face-pull', name: 'Band Face Pull', category: 'shoulder', tier: 3,
+    requires: ['sh-band-pull-apart'], goal: { type: 'reps', sets: 3, reps: 15 }, untimed: true,
+    equip: [['bands']],
+    cue: 'Pull to the forehead and rotate the hands back.',
+  },
+
+  // ---------------------------------------------------------------- Mobility ----
+  {
+    id: 'mob-wrist-prep', name: 'Wrist Prep', category: 'mobility', tier: 1,
+    requires: [], goal: { type: 'reps', sets: 2, reps: 10 }, untimed: true,
+    cue: 'Gentle loading in every direction before any hand work.',
+  },
+  {
+    id: 'mob-shoulder-dislocate', name: 'Towel Shoulder Pass-through', category: 'mobility', tier: 1,
+    requires: [], goal: { type: 'reps', sets: 3, reps: 10 }, untimed: true,
+    cue: 'Wide grip, straight arms; narrow it only when it’s easy.',
+  },
+  {
+    id: 'mob-open-book', name: 'Open Book Rotation', category: 'mobility', tier: 1,
+    requires: [], goal: { type: 'each', sets: 2, reps: 8 }, untimed: true,
+    cue: 'Knees stay stacked; rotate through the upper back.',
+  },
+  {
+    id: 'mob-deep-squat-hold', name: 'Deep Squat Hold', category: 'mobility', tier: 1,
+    requires: [], goal: { type: 'hold', sets: 3, seconds: 60 },
+    cue: 'Heels down, chest up, elbows gently push the knees out.',
+  },
+  {
+    id: 'mob-hip-flexor-stretch', name: 'Half-Kneeling Hip Flexor Stretch', category: 'mobility', tier: 1,
+    requires: [], goal: { type: 'hold', sets: 2, seconds: 45, side: 'each' },
+    cue: 'Tuck the pelvis first; the stretch comes from that, not lunging.',
+  },
+  {
+    id: 'mob-pike-fold', name: 'Pike Fold', category: 'mobility', tier: 1,
+    requires: [], goal: { type: 'hold', sets: 3, seconds: 45 },
+    cue: 'Hinge from the hips with a long spine; bend the knees if needed.',
+  },
+  {
+    id: 'mob-frog-stretch', name: 'Frog Stretch', category: 'mobility', tier: 2,
+    requires: ['mob-deep-squat-hold'], goal: { type: 'hold', sets: 3, seconds: 45 },
+    cue: 'Knees wide, shins parallel, ease the hips back.',
+  },
+  {
+    id: 'mob-bridge-hold', name: 'Bridge Hold', category: 'mobility', tier: 2,
+    requires: ['mob-shoulder-dislocate'], goal: { type: 'hold', sets: 3, seconds: 20 },
+    cue: 'Push through the shoulders, not just the lower back.',
+  },
+  {
+    id: 'mob-pancake', name: 'Pancake Stretch', category: 'mobility', tier: 3,
+    requires: ['mob-frog-stretch', 'mob-pike-fold'], goal: { type: 'hold', sets: 3, seconds: 60 },
+    cue: 'Tilt the pelvis forward; chest leads, not the head.',
+  },
+
+  // ----------------------------------------------------------------- Fingers ----
+  // Fixed protocol, not the speed rule. Stages and safety text: data/hangboard.js.
+  {
+    id: 'fing-repeaters-assisted', name: 'Assisted Repeaters', category: 'fingers', tier: 1, xp: 160,
+    requires: ['pull-dead-hang'], goal: { type: 'hang', stage: 1 },
+    equip: [['hangboard']],
+    cue: 'Open hand, feet on a chair taking a lot of the weight.',
+  },
+  {
+    id: 'fing-repeaters-light', name: 'Light-Assist Repeaters', category: 'fingers', tier: 2, xp: 240,
+    requires: ['fing-repeaters-assisted'], goal: { type: 'hang', stage: 2 },
+    equip: [['hangboard']],
+    cue: 'Toes only on the chair now. Still open hand.',
+  },
+  {
+    id: 'fing-repeaters-bodyweight', name: 'Bodyweight Repeaters', category: 'fingers', tier: 3, xp: 350,
+    requires: ['fing-repeaters-light'], goal: { type: 'hang', stage: 3 },
+    equip: [['hangboard']],
+    cue: 'Full bodyweight on the 20 mm edge, open hand, no crimp.',
   },
 ]

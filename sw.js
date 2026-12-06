@@ -3,7 +3,7 @@
 // Bump CACHE whenever the shipped files change — the old cache is dropped on
 // activate. Paths are relative so the GitHub Pages project subpath works.
 
-const CACHE = 'calisthenicshelp-v1'
+const CACHE = 'calisthenicshelp-v2'
 
 const SHELL = [
   './',
@@ -14,10 +14,23 @@ const SHELL = [
   './js/ui.js',
   './js/state.js',
   './js/storage.js',
+  './js/trackers.js',
+  './js/training.js',
+  './js/rules.js',
+  './js/progression.js',
+  './js/plan.js',
+  './js/week.js',
+  './js/equipment.js',
+  './js/transfer.js',
   './js/tree.js',
   './js/xp.js',
   './js/dates.js',
   './js/data/skills.js',
+  './js/data/lines.js',
+  './js/data/equipment.js',
+  './js/data/default-plan.js',
+  './js/data/hangboard.js',
+  './js/data/howto.js',
   './icons/icon-192.png',
   './icons/icon-512.png',
 ]

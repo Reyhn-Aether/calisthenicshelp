@@ -1,42 +1,69 @@
-// XP and levels. Pure functions over (skill, status) — nothing here reads
-// storage or the DOM, and no XP total is ever stored: it is always recomputed
-// from skill statuses, so editing skill data or XP values can't leave a stale
-// total behind.
+// XP and levels. Pure functions over derived progression — nothing here reads
+// storage or the DOM, and no XP total is ever stored: it is replayed from the
+// log, so retuning a constant re-scores all history consistently.
+//
+// Two sources:
+//   per entry   tierXp × ENTRY_XP_SHARE × multiplier (how fast and how it felt)
+//   per skill   a one-time bonus of its tier XP when mastered through
+//               training (not when cleared by a placement test)
 
 import { SKILLS, XP_BY_TIER } from './data/skills.js'
-
-/** Share of a skill's XP granted while practicing, before mastery. */
-export const PRACTICING_SHARE = 0.3
+import { SKILL_BY_ID } from './tree.js'
+import { ENTRY_XP_SHARE, LEVEL_BASE, LEVEL_STEP, XP_MULTIPLIER } from './rules.js'
 
 /** Full XP a skill is worth at mastery: its override, else its tier value. */
 export function skillXp(skill) {
   return skill.xp ?? XP_BY_TIER[skill.tier] ?? 0
 }
 
-/** XP currently earned from one skill, given its status. */
-export function xpForStatus(skill, status) {
-  if (status === 'mastered') return skillXp(skill)
-  if (status === 'practicing') return Math.round(skillXp(skill) * PRACTICING_SHARE)
-  return 0
+/** Which multiplier an entry outcome earns. */
+export function outcomeKey({ completed, targetMet, rating }) {
+  if (!completed) return 'incomplete'
+  if (rating === 'hard') return 'hard'
+  if (!targetMet) return 'slow'
+  return rating === 'easy' ? 'fastEasy' : 'fastRight'
 }
 
-/** Total XP earned across every skill, derived from saved statuses. */
-export function totalXp(progress, skills = SKILLS) {
-  return skills.reduce(
-    (sum, skill) => sum + xpForStatus(skill, progress[skill.id]?.status),
-    0,
-  )
+/** XP for one entry outcome of a skill. */
+export function entryXp(skill, outcome) {
+  return skillXp(skill) * ENTRY_XP_SHARE * XP_MULTIPLIER[outcomeKey(outcome)]
 }
 
-/** Total XP in the tree if everything were mastered. */
-export function maxXp(skills = SKILLS) {
+/** True when a skill's training mastery earns its bonus: not already cleared by a test. */
+export function earnsBonus(ev, testedOn) {
+  return Boolean(ev?.trainedOn) && (!testedOn || ev.trainedOn < testedOn)
+}
+
+/**
+ * Every XP award in the log, and the total.
+ * @param derived output of progression.derive()
+ */
+export function xpLedger(derived) {
+  const entries = []
+  const bonuses = []
+  for (const [id, ev] of derived.evals) {
+    const skill = SKILL_BY_ID.get(id)
+    if (!skill) continue
+    for (const outcome of ev.outcomes) {
+      entries.push({ id: outcome.id, skill: id, day: outcome.day, key: outcomeKey(outcome), xp: entryXp(skill, outcome) })
+    }
+    if (earnsBonus(ev, derived.tested.get(id))) {
+      bonuses.push({ skill: id, day: ev.trainedOn, xp: skillXp(skill) })
+    }
+  }
+  const raw = entries.reduce((sum, e) => sum + e.xp, 0) + bonuses.reduce((sum, b) => sum + b.xp, 0)
+  return { entries, bonuses, total: Math.round(raw) }
+}
+
+/** Total XP, derived from the log. */
+export function totalXp(derived) {
+  return xpLedger(derived).total
+}
+
+/** Sum of every skill's mastery value — the tree's size in XP. */
+export function treeXp(skills = SKILLS) {
   return skills.reduce((sum, skill) => sum + skillXp(skill), 0)
 }
-
-// Level curve: level L costs 200 + 50*(L-1) XP, so levels start quick and
-// stretch out. Mastering the whole tree lands somewhere around level 17.
-const LEVEL_BASE = 200
-const LEVEL_STEP = 50
 
 /** XP needed to go from `level` to `level + 1`. */
 export function xpToAdvance(level) {
