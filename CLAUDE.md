@@ -58,10 +58,10 @@ convenience.
 Work one phase at a time. Each ends with a working app and a commit; don't start
 the next phase's code early.
 
-1. **Skill tree + XP/levels.** PWA shell (`index.html`, `manifest.webmanifest`,
-   `sw.js`, icons), storage + state modules, skill data with prerequisites,
-   tree rendering with locked/unlocked/complete states, XP award and level
-   curve, XP/level header.
+1. ~~**Skill tree + XP/levels.**~~ *Done.* PWA shell (`index.html`,
+   `manifest.webmanifest`, `sw.js`, icons), storage + state modules, skill data
+   with prerequisites, tree rendering with locked/available/practicing/mastered
+   states, XP derived from statuses, level curve, XP/level header.
 2. **Workout logger.** Session entry (exercise, sets, reps or hold seconds),
    session list/history, XP derived from logged sessions, per-skill history
    feeding the tree.
@@ -82,7 +82,18 @@ in the browser.
 
 ## Checking work
 
-There's no test runner. Before committing a phase: serve locally, exercise the
-new feature in a mobile viewport, reload to confirm state persisted, and check
-the console is clean. For offline and install behaviour, test the deployed Pages
-URL on the phone.
+There's no test runner and no npm. `tools/selftest.html` is the stand-in: a
+page of assertions over the pure rules (XP, levels, unlock logic, day keys,
+storage round-trips). Add checks there for any new rule a phase introduces, and
+open it on the local server before committing — it prints a pass/fail list.
+
+Everything under `tools/` is dev-only: never import it from the app, and never
+add it to the service worker's precache list.
+
+Beyond that, before committing a phase: serve locally, exercise the new feature
+in a mobile viewport, reload to confirm state persisted, and check the console
+is clean. For offline and install behaviour, test the deployed Pages URL on the
+phone.
+
+When the shipped file list changes, add the new files to `SHELL` in `sw.js` and
+bump `CACHE` — otherwise phones keep serving the old shell.

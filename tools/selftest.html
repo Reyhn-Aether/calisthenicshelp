@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Self-test</title>
+<style>
+  body { font: 14px/1.5 system-ui; background: #0d1117; color: #e7ecf3; padding: 16px; }
+  .pass { color: #4ade80; } .fail { color: #f87171; font-weight: 700; }
+  h1 { font-size: 16px; }
+</style>
+</head>
+<body>
+<!--
+  Dev-only checks for the pure game rules. Not part of the app and not cached
+  by the service worker. Serve the repo and open /tools/selftest.html.
+-->
+<h1>Self-test</h1>
+<ol id="results"></ol>
+<p id="verdict"></p>
+<script type="module">
+import { SKILLS, CATEGORIES, XP_BY_TIER } from '../js/data/skills.js'
+import { skillXp, xpForStatus, totalXp, levelFromXp, maxXp, PRACTICING_SHARE } from '../js/xp.js'
+import { displayState, isUnlocked, missingPrereqs, buildTree, treeTotals, SKILL_BY_ID } from '../js/tree.js'
+import { dayKey, isDayKey } from '../js/dates.js'
+
+const results = document.getElementById('results')
+let failures = 0
+
+function check(name, condition, detail = '') {
+  const li = document.createElement('li')
+  li.className = condition ? 'pass' : 'fail'
+  li.textContent = `${condition ? 'PASS' : 'FAIL'} — ${name}${detail ? ' :: ' + detail : ''}`
+  results.append(li)
+  if (!condition) failures += 1
+}
+
+// --- data integrity -------------------------------------------------------
+const ids = SKILLS.map((s) => s.id)
+check('unique skill ids', new Set(ids).size === ids.length)
+check('every category has skills',
+  CATEGORIES.every((c) => SKILLS.some((s) => s.category === c.id)))
+check('no dangling prerequisites',
+  SKILLS.every((s) => s.requires.every((r) => SKILL_BY_ID.has(r))),
+  SKILLS.flatMap((s) => s.requires.filter((r) => !SKILL_BY_ID.has(r))).join(', '))
+check('same-category prerequisites are a lower tier',
+  SKILLS.every((s) => s.requires.every((r) => {
+    const p = SKILL_BY_ID.get(r)
+    return p.category !== s.category || p.tier < s.tier
+  })))
+check('every skill has a goal and a cue',
+  SKILLS.every((s) => s.goal && s.cue && s.goal.sets > 0))
+check('tiers are known', SKILLS.every((s) => XP_BY_TIER[s.tier] > 0))
+
+// no cycles: every skill must be reachable by repeatedly mastering what is open
+{
+  const mastered = new Set()
+  let grew = true
+  while (grew) {
+    grew = false
+    for (const s of SKILLS) {
+      if (mastered.has(s.id)) continue
+      if (s.requires.every((r) => mastered.has(r))) { mastered.add(s.id); grew = true }
+    }
+  }
+  check('whole tree is reachable (no prerequisite cycles)',
+    mastered.size === SKILLS.length,
+    `${mastered.size}/${SKILLS.length}`)
+}
+
+// --- xp -------------------------------------------------------------------
+const crow = SKILL_BY_ID.get('hb-crow')
+const wallPushup = SKILL_BY_ID.get('push-wall-pushup')
+check('xp override wins over tier', skillXp(crow) === 110 && crow.tier === 1)
+check('tier xp is the default', skillXp(wallPushup) === XP_BY_TIER[1])
+check('practicing pays a share',
+  xpForStatus(crow, 'practicing') === Math.round(110 * PRACTICING_SHARE))
+check('untouched pays nothing', xpForStatus(crow, 'untouched') === 0 && xpForStatus(crow, undefined) === 0)
+check('xp is derived, not stored',
+  totalXp({ 'push-wall-pushup': { status: 'mastered' } }) === 50)
+check('mastering everything equals maxXp',
+  totalXp(Object.fromEntries(ids.map((id) => [id, { status: 'mastered' }]))) === maxXp())
+
+check('level 1 at zero xp', levelFromXp(0).level === 1 && levelFromXp(0).into === 0)
+check('200 xp reaches level 2', levelFromXp(200).level === 2 && levelFromXp(200).into === 0)
+check('level 2 spans 250', levelFromXp(200).span === 250)
+check('level progress fraction', Math.abs(levelFromXp(100).fraction - 0.5) < 1e-9)
+check('levels increase monotonically', (() => {
+  let last = 0
+  for (let xp = 0; xp <= maxXp(); xp += 97) {
+    const l = levelFromXp(xp).level
+    if (l < last) return false
+    last = l
+  }
+  return true
+})())
+check('full tree lands at a sane level',
+  levelFromXp(maxXp()).level >= 10 && levelFromXp(maxXp()).level <= 25,
+  `max xp ${maxXp()} → level ${levelFromXp(maxXp()).level}`)
+
+// --- unlocking ------------------------------------------------------------
+check('roots are unlocked with empty progress',
+  SKILLS.filter((s) => !s.requires.length).every((s) => isUnlocked(s, {})))
+check('gated skills start locked',
+  displayState(crow, {}) === 'locked')
+check('practicing a prerequisite does not unlock',
+  displayState(SKILL_BY_ID.get('push-incline-pushup'),
+    { 'push-wall-pushup': { status: 'practicing' } }) === 'locked')
+check('mastering a prerequisite unlocks',
+  displayState(SKILL_BY_ID.get('push-incline-pushup'),
+    { 'push-wall-pushup': { status: 'mastered' } }) === 'available')
+check('multi-prerequisite skills need all of them', (() => {
+  const lsit = SKILL_BY_ID.get('core-lsit')
+  const partial = { 'core-tuck-lsit': { status: 'mastered' } }
+  return missingPrereqs(lsit, partial).length === 1 && !isUnlocked(lsit, partial)
+})())
+check('a practicing skill shows as practicing even while locked by data edits',
+  displayState(crow, { 'hb-crow': { status: 'practicing' } }) === 'practicing')
+check('totals add up to the tree size', (() => {
+  const t = treeTotals({})
+  return t.locked + t.available + t.practicing + t.mastered === SKILLS.length
+})())
+check('tree groups cover every skill',
+  buildTree({}).reduce((n, g) => n + g.skills.length, 0) === SKILLS.length)
+check('tree groups are tier-ordered',
+  buildTree({}).every((g) => g.skills.every((e, i, a) => i === 0 || a[i - 1].skill.tier <= e.skill.tier)))
+
+// --- dates ----------------------------------------------------------------
+check('dayKey is a local YYYY-MM-DD', isDayKey(dayKey()))
+check('dayKey uses local date, not UTC',
+  dayKey(new Date(2026, 0, 1, 23, 30)) === '2026-01-01')
+
+// --- storage round trip ---------------------------------------------------
+const storage = await import('../js/storage.js')
+window.localStorage.removeItem('calisthenicshelp:state')
+check('empty storage gives defaults', (() => {
+  const s = storage.load()
+  return s.schemaVersion === 1 && Object.keys(s.skills).length === 0
+})())
+check('saved state round trips', (() => {
+  storage.save({ schemaVersion: 1, skills: { 'push-wall-pushup': { status: 'mastered', updated: '2026-12-05' } }, settings: { category: 'pull' } })
+  const s = storage.load()
+  return s.skills['push-wall-pushup'].status === 'mastered' && s.settings.category === 'pull'
+})())
+check('junk statuses are dropped on load', (() => {
+  storage.save({ schemaVersion: 1, skills: { a: { status: 'wat' }, b: null, 'push-wall-pushup': { status: 'practicing' } }, settings: {} })
+  const s = storage.load()
+  return !('a' in s.skills) && !('b' in s.skills) && s.skills['push-wall-pushup'].status === 'practicing'
+})())
+check('corrupt json falls back to defaults', (() => {
+  window.localStorage.setItem('calisthenicshelp:state', '{not json')
+  const s = storage.load()
+  return Object.keys(s.skills).length === 0
+})())
+storage.clear()
+
+// --- state actions --------------------------------------------------------
+const state = await import('../js/state.js')
+check('setting a status persists and derives xp', (() => {
+  state.setSkillStatus('push-wall-pushup', 'mastered')
+  return totalXp(state.getProgress()) === 50 && storage.load().skills['push-wall-pushup'].status === 'mastered'
+})())
+check('same status again clears it', (() => {
+  state.setSkillStatus('push-wall-pushup', 'mastered')
+  return totalXp(state.getProgress()) === 0 && !('push-wall-pushup' in storage.load().skills)
+})())
+check('practicing then mastering replaces, not stacks', (() => {
+  state.setSkillStatus('push-wall-pushup', 'practicing')
+  const practicing = totalXp(state.getProgress())
+  state.setSkillStatus('push-wall-pushup', 'mastered')
+  return practicing === 15 && totalXp(state.getProgress()) === 50
+})())
+check('subscribers fire on change', (() => {
+  let hits = 0
+  const off = state.subscribe(() => { hits += 1 })
+  state.setSkillStatus('pull-dead-hang', 'practicing')
+  off()
+  state.setSkillStatus('pull-dead-hang', 'practicing')
+  return hits === 1
+})())
+check('reset clears everything', (() => {
+  state.resetAll()
+  return totalXp(state.getProgress()) === 0 && Object.keys(storage.load().skills).length === 0
+})())
+storage.clear()
+
+const verdict = document.getElementById('verdict')
+verdict.className = failures ? 'fail' : 'pass'
+verdict.textContent = failures
+  ? `${failures} FAILURE(S)`
+  : `ALL ${results.children.length} CHECKS PASSED`
+</script>
+</body>
+</html>

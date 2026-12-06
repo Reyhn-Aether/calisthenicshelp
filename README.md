@@ -11,16 +11,21 @@ the deployable site.
 
 ## Status
 
-Pre-Phase 1. Only the docs exist so far.
+Phase 1 is done: 62 skills across six categories, prerequisite-gated unlocks,
+XP and levels, and an installable offline shell. Phase 2 (workout logger) is
+next.
 
 ## Feature roadmap
 
 Each phase is a self-contained, usable app on its own, and ends in a commit.
 
-**Phase 1 — Skill tree + XP/levels**
-A tree of calisthenics skills (push, pull, core, legs, skills) where each node
-has prerequisites and unlocks once they're met. Marking progress on a skill
-awards XP; XP drives an overall level. This phase also establishes the state
+**Phase 1 — Skill tree + XP/levels** *(done)*
+A tree of 62 skills across six categories — Push, Pull, Core, Legs, Hand
+Balance and Straight Arm — where each node lists prerequisites and unlocks once
+they're mastered. Hand Balance and Straight Arm are gated behind the basics, so
+they can't be started cold. Marking a skill *Practicing* earns 30% of its XP
+and *Mastered* earns the rest; XP is always derived from those statuses, never
+stored, and drives an overall level. This phase also establishes the state
 shape, the `localStorage` persistence layer, and the PWA shell (manifest +
 service worker) so the app is installable from the start.
 
@@ -45,17 +50,32 @@ way state moves to a new phone.
 
 ## Running locally
 
-The app is static, but service workers and the install prompt need a real HTTP
-origin (`file://` won't do). Any static server works:
+The app is static, but ES modules and service workers need a real HTTP origin —
+opening `index.html` as a `file://` URL will not work.
 
-```bash
-python -m http.server 8000
-# then open http://localhost:8000
+Use the **Live Server** extension for VS Code (`ritwickdey.LiveServer`): install
+it, right-click `index.html` in the explorer, and choose *Open with Live
+Server*. It serves the repo root at `http://127.0.0.1:5500/` and reloads on
+save.
+
+There's also a dependency-free fallback if you'd rather have a plain server:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\serve.ps1 -Port 8000
 ```
 
-To test on the phone over Wi-Fi, use the machine's LAN address
-(`http://192.168.x.x:8000`). Note that install and offline behaviour are only
-fully exercised over HTTPS or `localhost`, so GitHub Pages is the real test.
+Install and offline behaviour are only fully exercised over HTTPS or
+`localhost`, so GitHub Pages remains the real test.
+
+### Dev tools
+
+`tools/` is not shipped — nothing there is cached by the service worker.
+
+- `tools/selftest.html` — open it on the local server to run the checks for XP,
+  levels, unlock rules, date keys and storage. It prints a pass/fail list.
+- `tools/check_skills.py` — validates `js/data/skills.js` for duplicate ids,
+  dangling prerequisites and tier ordering. Needs Python, which the selftest
+  page does not.
 
 ## Deploying
 

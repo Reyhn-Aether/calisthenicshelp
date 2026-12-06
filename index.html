@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Calisthenics Tree</title>
+<meta name="description" content="Personal calisthenics skill tree with XP and levels.">
+<meta name="theme-color" content="#0d1117">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icons/icon-192.png" sizes="192x192" type="image/png">
+<link rel="apple-touch-icon" href="./icons/icon-192.png">
+<link rel="stylesheet" href="./css/app.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar__main">
+    <div class="level" title="Level">
+      <span class="level__label">LVL</span>
+      <strong class="level__value" id="levelValue">1</strong>
+    </div>
+    <div class="xp">
+      <div class="xp__line">
+        <strong id="xpTotal">0 XP</strong>
+        <span id="xpNext">0 / 200 to level 2</span>
+      </div>
+      <div class="xp__bar" id="xpBar" role="progressbar"
+           aria-label="XP towards next level" aria-valuemin="0" aria-valuenow="0" aria-valuemax="200">
+        <div class="xp__fill" id="xpFill"></div>
+      </div>
+    </div>
+  </div>
+  <p class="summary" id="summary"></p>
+  <p class="warning" id="warning" role="alert" hidden></p>
+</header>
+
+<nav class="chips" id="chips" aria-label="Filter by category"></nav>
+
+<main class="tree" id="tree"></main>
+
+<footer class="footer">
+  <p>Progress is stored on this device only. JSON backup arrives in Phase 5.</p>
+  <button type="button" class="reset" id="resetButton">Reset progress</button>
+</footer>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script type="module" src="./js/app.js"></script>
+</body>
+</html>
