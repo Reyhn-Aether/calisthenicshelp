@@ -9,10 +9,33 @@ import { dayKey } from './dates.js'
 import { derive } from './progression.js'
 import * as storage from './storage.js'
 
-let state = storage.load()
-// Persist first-run seeds and migrations once, so they aren't redone (and
-// re-dated) on every launch. Corrupt data is left alone until the next change.
-if (['empty', 'migrated'].includes(storage.loadStatus())) storage.save(state)
+// storage.load never throws by design; the try is a last line of defence so a
+// bug there shows an error screen instead of a blank page or lost data.
+let state
+let startupError = null
+try {
+  state = storage.load()
+  // Persist first-run seeds and migrations once, so they aren't redone (and
+  // re-dated) on every launch. Corrupt data was copied aside by load.
+  if (['empty', 'migrated'].includes(storage.loadStatus())) storage.save(state)
+} catch (error) {
+  startupError = error
+  storage.lock()
+  state = storage.defaultState()
+}
+
+/**
+ * Anything about start-up the UI must show, or null:
+ * { kind: 'fatal' | 'notice', status, error }. Fatal means saved data could
+ * not be used and storage is locked so it can't be overwritten.
+ */
+export function startupProblem() {
+  if (startupError) return { kind: 'fatal', status: 'load-threw', error: startupError }
+  const status = storage.loadStatus()
+  if (status === 'too-new' || status === 'migration-failed') return { kind: 'fatal', status, error: storage.loadError() }
+  if (status === 'corrupt') return { kind: 'notice', status, error: storage.loadError() }
+  return null
+}
 let derivedCache = null
 const listeners = new Set()
 

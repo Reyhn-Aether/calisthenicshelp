@@ -12,7 +12,14 @@ import { dayKey } from './dates.js'
 import { TRACKERS } from './trackers.js'
 
 const KEY = 'calisthenicshelp:state'
-const BACKUP_KEY = 'calisthenicshelp:backup'
+const BACKUP_KEY = 'calisthenicshelp:backup'          // state before the last import
+const CORRUPT_KEY = 'calisthenicshelp:corrupt'        // unparseable data, kept as found
+const PRE_MIGRATION_PREFIX = 'calisthenicshelp:pre-migration-v' // + old schemaVersion
+
+/** Where the original data of schema version ersion is kept before upgrading. */
+export function preMigrationKey(version) {
+  return PRE_MIGRATION_PREFIX + version
+}
 
 /**
  * Schema history:
@@ -76,18 +83,62 @@ function write(key, state) {
 }
 
 /**
- * How the last load went: 'empty' (first run), 'current', 'migrated' (from an
- * older schema), 'corrupt' (unparseable; defaults used) or 'unreadable'
- * (storage blocked). The caller persists 'empty' and 'migrated' straight away
- * so first-run seeds and migrations happen once, not on every launch.
+ * How the last load went:
+ *   'empty'             first run; defaults used
+ *   'current'           saved data at this schema
+ *   'migrated'          upgraded from an older schema (original copied first)
+ *   'corrupt'           unparseable; defaults used, original copied aside
+ *   'too-new'           saved by a newer version of the app; not touched
+ *   'migration-failed'  the upgrade threw; original kept, nothing saved
+ *   'unreadable'        storage blocked
+ * The caller persists 'empty' and 'migrated' straight away so first-run seeds
+ * and migrations happen once, not on every launch. After 'too-new' or
+ * 'migration-failed' storage is locked: save() refuses to write, so the
+ * original can't be overwritten by defaults.
  */
 let lastLoad = 'empty'
+let lastLoadError = null
+let locked = false
+
 export function loadStatus() {
   return lastLoad
 }
 
-export function load(today = dayKey()) {
+/** The error behind 'migration-failed' (or a parse error), for display. */
+export function loadError() {
+  return lastLoadError
+}
+
+/** True when saving is refused to protect data that couldn't be loaded. */
+export function isLocked() {
+  return locked
+}
+
+/** Stop all writes to the main key (used if start-up fails unexpectedly). */
+export function lock() {
+  locked = true
+}
+
+/** Copy a raw stored string to another key, keeping any earlier copy. */
+function keepRaw(key, raw) {
+  try {
+    if (window.localStorage.getItem(key) !== null) return true
+    window.localStorage.setItem(key, raw)
+    return true
+  } catch (error) {
+    console.warn(`Could not keep a copy under ${key}.`, error)
+    return false
+  }
+}
+
+/**
+ * Load and migrate the saved state. Never throws. `migrateWith` is a seam for
+ * the selftest; the app always uses migrate.
+ */
+export function load(today = dayKey(), migrateWith = migrate) {
   lastError = null
+  lastLoadError = null
+  locked = false
   const raw = read(KEY)
   if (lastError) {
     lastLoad = 'unreadable'
@@ -97,22 +148,66 @@ export function load(today = dayKey()) {
     lastLoad = 'empty'
     return defaultState(today)
   }
+
+  let parsed
   try {
-    const parsed = JSON.parse(raw)
-    lastLoad = parsed?.schemaVersion === SCHEMA_VERSION ? 'current' : 'migrated'
-    return migrate(parsed, today)
+    parsed = JSON.parse(raw)
   } catch (error) {
+    // Corrupt JSON: start clean rather than leaving the app unusable, but
+    // copy the bad value aside first so the next save can't destroy it.
     lastLoad = 'corrupt'
-    // Corrupt JSON: start clean rather than leaving the app unusable. The bad
-    // value stays in storage untouched until the next save, in case it's
-    // worth recovering by hand.
-    console.warn('Saved state could not be parsed; starting fresh.', error)
+    lastLoadError = error
+    keepRaw(CORRUPT_KEY, raw)
+    console.warn('Saved state could not be parsed; starting fresh. A copy is kept.', error)
+    return defaultState(today)
+  }
+
+  const version = Number.isInteger(parsed?.schemaVersion) ? parsed.schemaVersion : 1
+  if (version > SCHEMA_VERSION) {
+    // Written by a newer app than this one (an old cached copy running):
+    // never downgrade it.
+    lastLoad = 'too-new'
+    locked = true
+    return defaultState(today)
+  }
+  const upgrading = version < SCHEMA_VERSION
+  // The untouched original, before any migration rewrites it.
+  if (upgrading) keepRaw(preMigrationKey(version), raw)
+  try {
+    const state = migrateWith(parsed, today)
+    lastLoad = upgrading ? 'migrated' : 'current'
+    return state
+  } catch (error) {
+    lastLoad = 'migration-failed'
+    lastLoadError = error
+    locked = true
+    console.error('Saved state could not be upgraded; it has been left untouched.', error)
     return defaultState(today)
   }
 }
 
 export function save(state) {
+  if (locked) return false
   return write(KEY, state)
+}
+
+/**
+ * Copies of the original data kept before each schema upgrade, oldest first:
+ * [{ key, version, raw }]. They are never deleted by the app.
+ */
+export function preMigrationCopies() {
+  const copies = []
+  try {
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const key = window.localStorage.key(i)
+      if (!key?.startsWith(PRE_MIGRATION_PREFIX)) continue
+      const version = Number(key.slice(PRE_MIGRATION_PREFIX.length))
+      copies.push({ key, version, raw: window.localStorage.getItem(key) })
+    }
+  } catch {
+    // Storage blocked: nothing to list.
+  }
+  return copies.sort((a, b) => a.version - b.version)
 }
 
 /** Keep a copy of the current state before an import replaces it. */

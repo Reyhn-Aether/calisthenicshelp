@@ -1,12 +1,14 @@
 # Tiny static file server for local testing, for when Live Server isn't handy.
 #
-#   powershell -ExecutionPolicy Bypass -File tools\serve.ps1 [-Port 8000]
+#   powershell -ExecutionPolicy Bypass -File tools\serve.ps1 [-Port 8000] [-Root <dir>]
 #
-# Serves the repo root at http://localhost:<port>/. Ctrl+C to stop.
+# Serves the repo root (or -Root) at http://localhost:<port>/. Ctrl+C to stop.
+# A client hanging up mid-response (common with service workers and headless
+# Chrome) is ignored rather than stopping the server.
 
-param([int]$Port = 8000)
+param([int]$Port = 8000, [string]$Root = '')
 
-$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$root = if ($Root) { (Resolve-Path $Root).Path } else { (Resolve-Path (Join-Path $PSScriptRoot '..')).Path }
 $types = @{
   '.html' = 'text/html; charset=utf-8'
   '.css' = 'text/css; charset=utf-8'
@@ -26,27 +28,31 @@ Write-Host "Serving $root at http://localhost:$Port/  (Ctrl+C to stop)"
 try {
   while ($listener.IsListening) {
     $context = $listener.GetContext()
-    $path = [System.Uri]::UnescapeDataString($context.Request.Url.AbsolutePath).TrimStart('/')
-    if ($path -eq '') { $path = 'index.html' }
-    $full = Join-Path $root $path
+    try {
+      $path = [System.Uri]::UnescapeDataString($context.Request.Url.AbsolutePath).TrimStart('/')
+      if ($path -eq '' -or $path.EndsWith('/')) { $path = $path + 'index.html' }
+      $full = Join-Path $root $path
 
-    # Keep requests inside the repo.
-    $resolved = $null
-    try { $resolved = (Resolve-Path -LiteralPath $full -ErrorAction Stop).Path } catch { }
+      # Keep requests inside the served root.
+      $resolved = $null
+      try { $resolved = (Resolve-Path -LiteralPath $full -ErrorAction Stop).Path } catch { }
 
-    if ($resolved -and $resolved.StartsWith($root) -and (Test-Path -LiteralPath $resolved -PathType Leaf)) {
-      $ext = [System.IO.Path]::GetExtension($resolved).ToLower()
-      $context.Response.ContentType = if ($types.ContainsKey($ext)) { $types[$ext] } else { 'application/octet-stream' }
-      $context.Response.Headers.Add('Cache-Control', 'no-store')
-      $bytes = [System.IO.File]::ReadAllBytes($resolved)
+      if ($resolved -and $resolved.StartsWith($root) -and (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+        $ext = [System.IO.Path]::GetExtension($resolved).ToLower()
+        $context.Response.ContentType = if ($types.ContainsKey($ext)) { $types[$ext] } else { 'application/octet-stream' }
+        $context.Response.Headers.Add('Cache-Control', 'no-store')
+        $bytes = [System.IO.File]::ReadAllBytes($resolved)
+      } else {
+        $context.Response.StatusCode = 404
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes('404')
+      }
       $context.Response.ContentLength64 = $bytes.Length
       $context.Response.OutputStream.Write($bytes, 0, $bytes.Length)
-    } else {
-      $context.Response.StatusCode = 404
-      $bytes = [System.Text.Encoding]::UTF8.GetBytes('404')
-      $context.Response.OutputStream.Write($bytes, 0, $bytes.Length)
+      $context.Response.OutputStream.Close()
+    } catch {
+      # The client went away; carry on serving.
+      try { $context.Response.Abort() } catch { }
     }
-    $context.Response.OutputStream.Close()
   }
 } finally {
   $listener.Stop()

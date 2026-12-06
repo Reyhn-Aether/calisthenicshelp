@@ -572,3 +572,24 @@ h3 { margin: 16px 0 6px; font-size: 15px; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+
+/* ------------------------------------------------------------ errors ---- */
+/* Used by js/guard.js (start-up failures) and the shell's error cards. */
+
+.fatal { border-color: var(--bad); }
+.fatal h2 { margin: 0 0 6px; color: var(--bad); font-size: 1.1rem; }
+.fatal p { margin: 0 0 8px; color: var(--text-dim); }
+.fatal .fatal__safe { color: var(--text); }
+.fatal details { margin: 8px 0; }
+.fatal summary { min-height: var(--tap); display: flex; align-items: center; color: var(--text-dim); cursor: pointer; }
+.fatal pre {
+  margin: 0;
+  padding: 10px;
+  max-height: 40vh;
+  overflow: auto;
+  background: var(--bg-sunken);
+  border-radius: 8px;
+  font-size: 0.75rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

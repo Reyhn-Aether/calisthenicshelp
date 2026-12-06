@@ -5,7 +5,7 @@ import { LINES } from '../data/lines.js'
 import { LINE_BY_ID } from '../plan.js'
 import { SKILL_BY_ID } from '../tree.js'
 import { newId, importState, resetAll, setEquipment, setPlan } from '../state.js'
-import { loadBackup } from '../storage.js'
+import { loadBackup, preMigrationCopies } from '../storage.js'
 import { buildExport, parseImport } from '../transfer.js'
 import { button, el } from './dom.js'
 
@@ -116,6 +116,10 @@ function backupCard(view) {
       ] }),
     ] }) : null,
     loadBackup() ? button('Undo last import', 'import-undo', { className: 'btn btn--quiet btn--block' }) : null,
+    ...preMigrationCopies().map((copy) => el('div', { className: 'premig', children: [
+      el('p', { className: 'muted', text: `Your data from before the upgrade from version ${copy.version} is kept untouched on this phone.` }),
+      button(`Download version ${copy.version} data`, 'download-original', { className: 'btn btn--quiet btn--block', data: { version: copy.version } }),
+    ] })),
   ] })
 }
 
@@ -194,6 +198,12 @@ export const actions = {
   },
   units(target, { setSetting }) {
     setSetting('units', target.dataset.units)
+  },
+  'download-original'(target, { today, toast }) {
+    const copy = preMigrationCopies().find((c) => String(c.version) === target.dataset.version)
+    if (!copy) return
+    download(`calisthenicshelp-backup-original-v${copy.version}-${today()}.json`, copy.raw)
+    toast('Original data downloaded')
   },
   export(target, { ctx, today, toast }) {
     const file = buildExport(ctx().state, today())

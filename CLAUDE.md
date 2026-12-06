@@ -50,10 +50,22 @@ convenience.
 - One versioned root object under a single `localStorage` key, with a
   `schemaVersion` field.
 - Writes go through the storage module; nothing else touches `localStorage`.
+  (Exception: `js/guard.js`, the start-up error screen, reads it raw for its
+  "Download saved data" button, because it must work when the modules don't.)
 - Reads tolerate missing or outdated state: merge over defaults rather than
   assuming a shape, and never throw on a parse failure — fall back to defaults.
 - When a phase changes the shape, bump `schemaVersion` and add a migration.
   Existing phone data must survive deploys.
+- **Never lose the original.** Before migrating, storage copies the untouched
+  stored string to `calisthenicshelp:pre-migration-v<old version>` (first copy
+  wins; never deleted by the app; downloadable from More). Unparseable data is
+  copied to `calisthenicshelp:corrupt`. If a migration throws, or the data is
+  from a newer schema, storage locks: `save()` refuses, and the UI shows a
+  full-screen error instead of the app.
+- **Errors are visible, never a blank page.** `js/guard.js` (the one classic
+  script) shows an error screen with Reload / Repair / Download if the modules
+  fail to start. In `ui.js` each part of a render and each action is guarded,
+  so a failure shows an error card while the tabs keep working.
 - **Modular by tracker.** The root holds schemaVersion, shared settings,
   and one top-level section per tracker (	raining now, ood later). Each
   tracker owns its section: its own defaults, sanitizer and migration step,
@@ -197,5 +209,12 @@ in a mobile viewport, reload to confirm state persisted, and check the console
 is clean. For offline and install behaviour, test the deployed Pages URL on the
 phone.
 
-When the shipped file list changes, add the new files to `SHELL` in `sw.js` and
-bump `CACHE` — otherwise phones keep serving the old shell.
+**Every deploy that changes any shipped file must bump `VERSION` in `sw.js`**,
+and new files go in `SHELL` (the selftest checks every imported module is
+listed). Each version serves only its own complete cache, so old and new files
+can't mix; a new version takes over at once and reloads open pages. Don't make
+the worker serve the page from the network while scripts come from a cache: a
+Phase 1 worker did exactly that and left phones on a blank page. Never await
+`client.navigate()` inside `activate` (it deadlocks: the reload waits for
+activation). The upgrade path (old worker installed, then deploy) can only be
+tested in one long-lived browser session, not separate headless launches.

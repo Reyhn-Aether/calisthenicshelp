@@ -39,12 +39,14 @@ import * as R from '../js/rules.js'
 // Keep any real local data safe: snapshot before, restore after.
 const STATE_KEY = 'calisthenicshelp:state'
 const BACKUP_KEY = 'calisthenicshelp:backup'
-const saved = { state: localStorage.getItem(STATE_KEY), backup: localStorage.getItem(BACKUP_KEY) }
+const APP_KEYS = () => Object.keys(localStorage).filter((k) => k.startsWith('calisthenicshelp'))
+const saved = Object.fromEntries(APP_KEYS().map((k) => [k, localStorage.getItem(k)]))
+function clearAppKeys() {
+  for (const key of APP_KEYS()) localStorage.removeItem(key)
+}
 function restore() {
-  for (const [key, value] of [[STATE_KEY, saved.state], [BACKUP_KEY, saved.backup]]) {
-    if (value === null) localStorage.removeItem(key)
-    else localStorage.setItem(key, value)
-  }
+  clearAppKeys()
+  for (const [key, value] of Object.entries(saved)) localStorage.setItem(key, value)
 }
 
 const results = document.getElementById('results')
@@ -509,6 +511,53 @@ const storage = await import('../js/storage.js')
   check('garbage roots give defaults', storage.migrate([1, 2], TODAY).training.sessions.length === 1 && storage.migrate(null).schemaVersion === 2)
 }
 
+group('Data safety on load')
+{
+  const CORRUPT_KEY = 'calisthenicshelp:corrupt'
+  const PRE_V1 = storage.preMigrationKey(1)
+  const v1raw = JSON.stringify({ schemaVersion: 1, skills: { 'legs-squat': { status: 'mastered', updated: '2026-11-01' } }, settings: { category: 'legs' } })
+
+  clearAppKeys()
+  localStorage.setItem(STATE_KEY, v1raw)
+  storage.load(TODAY)
+  check('the original v1 data is copied to its own key before migrating', localStorage.getItem(PRE_V1) === v1raw)
+  check('the main key isn’t rewritten by load itself', localStorage.getItem(STATE_KEY) === v1raw && storage.loadStatus() === 'migrated')
+  check('pre-upgrade copies are listed for download',
+    storage.preMigrationCopies().length === 1 && storage.preMigrationCopies()[0].version === 1 && storage.preMigrationCopies()[0].raw === v1raw)
+  localStorage.setItem(STATE_KEY, JSON.stringify({ schemaVersion: 1, skills: {}, settings: {} }))
+  storage.load(TODAY)
+  check('a later migration never overwrites the first original copy', localStorage.getItem(PRE_V1) === v1raw)
+  storage.save(storage.defaultState(TODAY))
+  storage.load(TODAY)
+  check('current data makes no copy and isn’t locked', storage.loadStatus() === 'current' && !storage.isLocked() && storage.preMigrationCopies().length === 1)
+
+  clearAppKeys()
+  localStorage.setItem(STATE_KEY, v1raw)
+  const failed = storage.load(TODAY, () => { throw new Error('synthetic migration bug') })
+  check('a migration that throws doesn’t throw out of load', failed.schemaVersion === 2 && storage.loadStatus() === 'migration-failed')
+  check('…its error is kept for the error screen', storage.loadError()?.message === 'synthetic migration bug')
+  check('…storage is locked: save refuses and the original is untouched',
+    storage.isLocked() && storage.save(failed) === false && localStorage.getItem(STATE_KEY) === v1raw)
+  check('…and the pre-migration copy was still made', localStorage.getItem(PRE_V1) === v1raw)
+
+  clearAppKeys()
+  const future = JSON.stringify({ schemaVersion: 99, training: {}, settings: {} })
+  localStorage.setItem(STATE_KEY, future)
+  storage.load(TODAY)
+  check('data from a newer app version is never downgraded',
+    storage.loadStatus() === 'too-new' && storage.save(storage.defaultState(TODAY)) === false && localStorage.getItem(STATE_KEY) === future)
+
+  clearAppKeys()
+  localStorage.setItem(STATE_KEY, '{not json')
+  storage.load(TODAY)
+  check('corrupt data is copied aside before anything can overwrite it', localStorage.getItem(CORRUPT_KEY) === '{not json')
+  check('after corrupt data the app can still save', !storage.isLocked() && storage.save(storage.defaultState(TODAY)) === true)
+  check('the corrupt copy survives the save', localStorage.getItem(CORRUPT_KEY) === '{not json')
+  clearAppKeys()
+  storage.load(TODAY)
+  check('a fresh load unlocks storage', !storage.isLocked() && storage.loadStatus() === 'empty')
+}
+
 group('Export and import')
 const transfer = await import('../js/transfer.js')
 {
@@ -530,12 +579,47 @@ const transfer = await import('../js/transfer.js')
     !transfer.parseImport('[]', TODAY).ok && !transfer.parseImport('{}', TODAY).ok && !transfer.parseImport('{"schemaVersion":2}', TODAY).ok)
 }
 
+group('Offline shell (sw.js)')
+{
+  const swText = await (await fetch('../sw.js', { cache: 'no-store' })).text()
+  const shell = new Set([...swText.matchAll(/'\.\/([^']*)'/g)].map((m) => m[1]).filter((p) => p !== ''))
+  check('the cache name is versioned', /const VERSION = \d+/.test(swText) && swText.includes('calisthenicshelp-v${VERSION}'))
+  // Walk the import graph from the entry points, comparing paths exactly
+  // (GitHub Pages is case-sensitive even though Windows isn't).
+  const root = new URL('../', location.href)
+  const seen = new Set()
+  const queue = ['js/app.js', 'js/guard.js']
+  const missingFromShell = []
+  while (queue.length) {
+    const path = queue.shift()
+    if (seen.has(path)) continue
+    seen.add(path)
+    if (!shell.has(path)) missingFromShell.push(path)
+    const text = await (await fetch(new URL(path, root), { cache: 'no-store' })).text()
+    for (const m of text.matchAll(/(?:import|export)\s[^'"]*?from\s+['"](\.[^'"]+)['"]|import\(\s*['"](\.[^'"]+)['"]\s*\)/g)) {
+      queue.push(new URL(m[1] ?? m[2], new URL(path, root)).href.slice(root.href.length))
+    }
+  }
+  check('every module the app imports is in the offline shell', missingFromShell.length === 0, missingFromShell.join(', '))
+  const html = await (await fetch('../index.html', { cache: 'no-store' })).text()
+  const refs = [...html.matchAll(/(?:src|href)="\.\/([^"]+)"/g)].map((m) => m[1])
+  check('everything index.html loads is in the offline shell', refs.every((r) => shell.has(r)), refs.filter((r) => !shell.has(r)).join(', '))
+  const statuses = await Promise.all([...shell].map(async (p) => [p, (await fetch(new URL(p, root), { cache: 'no-store' })).status]))
+  check('every shell file exists', statuses.every(([, s]) => s === 200), statuses.filter(([, s]) => s !== 200).map(([p]) => p).join(', '))
+  check('no dev tools in the shell', ![...shell].some((p) => p.startsWith('tools/')))
+}
+
 group('State actions')
+{
+  clearAppKeys()
+}
 {
   localStorage.setItem(STATE_KEY, JSON.stringify({ schemaVersion: 1, skills: { 'legs-squat': { status: 'mastered', updated: '2026-11-01' } }, settings: {} }))
   localStorage.removeItem(BACKUP_KEY)
   const st = await import('../js/state.js')
   check('a migration is saved on start-up', JSON.parse(localStorage.getItem(STATE_KEY)).schemaVersion === 2)
+  check('…after the original was kept', JSON.parse(localStorage.getItem(storage.preMigrationKey(1))).schemaVersion === 1)
+  check('a clean start reports no problem', st.startupProblem() === null)
   st.resetAll(TODAY)
   check('reset gives seeded defaults', st.getDerived().mastered.has('push-incline-pushup') && st.getTraining().sessions.length === 1)
   let hits = 0

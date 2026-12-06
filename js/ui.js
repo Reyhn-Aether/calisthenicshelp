@@ -3,15 +3,20 @@
 // state (and a little transient view state); handlers call state actions and
 // the subscription re-renders. The only DOM patching outside a render is the
 // running clock's text, ticked once a second while an exercise is timed.
+//
+// Errors never blank the page: each part of a render is guarded on its own,
+// so a broken view shows an error card while the header and tabs keep
+// working, and a failing action shows its error above the current view.
+// Start-up problems with saved data go to the guard's full-screen error.
 
 import { dayKey } from './dates.js'
 import { SKILLS } from './data/skills.js'
 import { ownedAnywhere } from './equipment.js'
-import { getDerived, getState, secondsBetween, setSetting, subscribe } from './state.js'
+import { getDerived, getState, secondsBetween, setSetting, startupProblem, subscribe } from './state.js'
 import { storageError } from './storage.js'
 import { isUnlocked, SKILL_BY_ID } from './tree.js'
 import { levelFromXp, totalXp } from './xp.js'
-import { el, formatDuration } from './ui/dom.js'
+import { button, el, formatDuration } from './ui/dom.js'
 import * as home from './ui/home.js'
 import * as train from './ui/train.js'
 import * as treeView from './ui/tree-view.js'
@@ -35,6 +40,7 @@ let view = {
   result: { completed: true, pain: false },
   holdFinish: false,
   importPending: null,
+  error: null,            // { title, detail } from a failed action
 }
 
 let refs = {}
@@ -134,15 +140,66 @@ function renderSheet(ctx) {
   if (!refs.sheet.open) refs.sheet.showModal()
 }
 
+function describe(error) {
+  return String(error?.stack || error?.message || error)
+}
+
+/** An in-page error card; the shell's tabs and header stay usable. */
+function errorCard(title, detail, { dismiss = false } = {}) {
+  return el('section', { className: 'card fatal', attrs: { role: 'alert' }, children: [
+    el('h2', { text: title }),
+    el('p', { text: 'Your saved data is safe. Switch tabs, or reload if this keeps happening.' }),
+    el('details', { children: [el('summary', { text: 'Technical details' }), el('pre', { text: detail })] }),
+    dismiss
+      ? button('Dismiss', 'dismiss-error', { className: 'btn btn--block' })
+      : button('Reload', 'reload', { className: 'btn btn--primary btn--block' }),
+  ] })
+}
+
+/** Log and show an error from an action, above the current view. */
+function reportError(title, error) {
+  console.error(title, error)
+  view = { ...view, error: { title, detail: describe(error) } }
+  render()
+}
+
+/** Run one part of a render; on failure show the error instead of throwing. */
+function guarded(part, fallback) {
+  try {
+    part()
+  } catch (error) {
+    console.error(error)
+    fallback?.(error)
+  }
+}
+
 function render() {
-  const ctx = context()
-  renderHeader(ctx)
-  renderTabs(ctx)
+  let ctx
+  try {
+    ctx = context()
+  } catch (error) {
+    // Nothing can render without state: hand over to the full-screen error.
+    console.error(error)
+    window.CalisthenicsGuard?.fatal('The app hit an error', 'Your data couldn’t be read into the app.', error)
+    return
+  }
+  guarded(() => renderHeader(ctx))
+  guarded(() => renderTabs(ctx), () => refs.tabs.replaceChildren(...TABS.map((tab) =>
+    button(tab.name, 'tab', { className: 'tab', data: { tab: tab.id } }))))
   const scroll = window.scrollY
-  refs.main.replaceChildren(VIEWS[view.tab].render(ctx, view))
+  guarded(() => {
+    const content = VIEWS[view.tab].render(ctx, view)
+    if (view.error) content.prepend(errorCard(view.error.title, view.error.detail, { dismiss: true }))
+    refs.main.replaceChildren(content)
+  }, (error) => refs.main.replaceChildren(el('div', { className: 'view', children: [
+    errorCard('This screen couldn’t be shown', describe(error)),
+  ] })))
   window.scrollTo(0, scroll)
-  renderSheet(ctx)
-  tickClocks()
+  guarded(() => renderSheet(ctx), (error) => {
+    refs.sheetBody.replaceChildren(errorCard('This exercise couldn’t be shown', describe(error)))
+    if (!refs.sheet.open) refs.sheet.showModal()
+  })
+  guarded(tickClocks)
 }
 
 /** Update running clocks in place: the one sanctioned non-render DOM write. */
@@ -165,6 +222,12 @@ const ACTIONS = {
   'close-sheet'() {
     setView({ sheet: null })
   },
+  'dismiss-error'() {
+    setView({ error: null })
+  },
+  reload() {
+    window.location.reload()
+  },
   ...home.actions,
   ...train.actions,
   ...treeView.actions,
@@ -178,14 +241,24 @@ function onClick(event) {
   const target = event.target.closest('[data-action]')
   if (!target || target.disabled) return
   const handler = ACTIONS[target.dataset.action]
-  if (handler) handler(target, api)
+  if (!handler) return
+  try {
+    handler(target, api)
+  } catch (error) {
+    reportError('That didn’t work', error)
+  }
 }
 
 function onChange(event) {
   const target = event.target.closest('[data-change]')
   if (!target) return
   const handler = CHANGES[target.dataset.change]
-  if (handler) handler(target, api)
+  if (!handler) return
+  try {
+    handler(target, api)
+  } catch (error) {
+    reportError('That change didn’t work', error)
+  }
 }
 
 /** Horizontal swipes on [data-swipe] areas; vertical scrolling is untouched. */
@@ -202,12 +275,32 @@ function wireSwipe() {
     const area = start.area
     start = null
     if (Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(dy) * 1.5) return
-    if (area === 'ring') home.swipe(dx < 0 ? 'left' : 'right', api)
+    if (area !== 'ring') return
+    try {
+      home.swipe(dx < 0 ? 'left' : 'right', api)
+    } catch (error) {
+      reportError('That didn’t work', error)
+    }
   })
   document.addEventListener('pointercancel', () => { start = null })
 }
 
+const STARTUP_MESSAGES = {
+  'too-new': ['Saved data is from a newer version',
+    'This copy of the app is older than the data on this phone, so it won’t touch it. Reload to get the latest version; if that doesn’t help, use Repair.'],
+  'migration-failed': ['Saved data couldn’t be upgraded',
+    'Your data from the previous version is untouched, and a separate copy was kept. Nothing will be saved until this is fixed. Download your data to keep it safe.'],
+  'load-threw': ['Saved data couldn’t be loaded',
+    'Your data is untouched and nothing will be saved over it. Download your data to keep it safe.'],
+}
+
 export function init() {
+  const problem = startupProblem()
+  if (problem?.kind === 'fatal') {
+    const [title, detail] = STARTUP_MESSAGES[problem.status] ?? STARTUP_MESSAGES['load-threw']
+    window.CalisthenicsGuard?.fatal(title, detail, problem.error)
+    return
+  }
   refs = {
     level: document.getElementById('levelValue'),
     xpTotal: document.getElementById('xpTotal'),
@@ -232,7 +325,11 @@ export function init() {
   if (getState().training.activeTimer) view.tab = 'train'
   subscribe(render)
   render()
-  window.setInterval(tickClocks, 1000)
+  if (problem?.status === 'corrupt') {
+    toast('Saved data couldn’t be read, so the app started fresh. The unreadable copy is kept on this phone.')
+  }
+  window.CalisthenicsGuard?.ready()
+  window.setInterval(() => guarded(tickClocks), 1000)
   document.addEventListener('visibilitychange', () => {
     // Coming back to the app on a new day re-derives "today".
     if (document.visibilityState === 'visible') render()
