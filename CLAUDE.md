@@ -103,7 +103,17 @@ the next phase's code early.
 3. **Phase 2b: gym (EoS Fitness).** Gym as a second location with its own
    equipment profile (toggled, never a fixed list), lift data, sets × reps ×
    weight logging, double progression, gym rotation, and the gym ring on the
-   home page. Weights in lb by default with a kg/lb setting.
+   home page. Weights in lb by default with a kg/lb setting. Two commits:
+   - **2b-engine.** Schema v3 and the v2 → v3 migration; gym equipment, lift,
+     gym line and gym how-to data; the default A/B/C gym plan; pure rules for
+     double progression, lift unlocks, the stamina finisher, deloads, the
+     weekly session cap and lb/kg; the `body` tracker (weekly body weight);
+     selftests for all of it. The 2a UI keeps working; the Gym card stays a
+     placeholder.
+   - **2b-UI.** Gym session logging (one weight per exercise, reps per set,
+     rest timer), gym equipment toggles, start weights, the Lifts list with
+     weight history, the swap toggle, cap/rest warnings, the deload banner,
+     the body weight card with a trend graph, and the Gym ring.
 4. **Daily streaks with freezes.** Day-key streak tracking, freeze stock with a
    replenish rule, streak display, correct behaviour across midnight and over
    multi-day gaps.
@@ -176,9 +186,6 @@ place (`js/rules.js` or the data modules), never a literal buried in logic.
   recent session's plan day, per location. Ring = slots logged this week ÷
   (logged + still to do), where still to do = the open session's unlogged slots
   plus the slots of the next `perWeek − sessions this week` rotation days.
-- **Gym lifts (2b): double progression.** If every working set reached the top
-  of the rep range, add weight and reset to the bottom of the range; otherwise
-  keep the weight and add reps. Increments are per lift in the data.
 - **Plan priorities.** The default home plan weights pulling, lock-offs, core
   tension, shoulder health and antagonist push work, while keeping legs and
   mobility in the rotation. The user edits the rotation; the engine fills
@@ -187,11 +194,60 @@ place (`js/rules.js` or the data modules), never a literal buried in logic.
 - **How-to text is original.** Step-by-step cues and common mistakes are
   written for this app. Never copy text or video from other apps or sites.
 
+## Gym rules (Phase 2b)
+
+Agreed with the user for a beginner lifter whose goals are muscle, stamina,
+body weight, core and general strength, to balance climbing-focused
+calisthenics. Same rule as above: every number is a named constant in
+`js/rules.js` or the data modules.
+
+- **Lifts are not skills.** They stay out of the skill tree and live in a
+  separate Lifts list with weight history. Their progress, like skills', comes
+  only from the log: stored are the entries and the user's start-weight and
+  increment overrides; the next weight, unlocks and deload status are derived.
+- **Three full-body days (A, B, C),** each with a main lift, a push, a pull, a
+  leg/hip movement, core work and a stamina finisher. Gym pulling is rows and
+  pulldowns at moderate volume (climbing already covers pulling).
+- **Gym lines go machine → dumbbell → barbell.** The next lift in a line
+  unlocks after 6 sessions on the previous one spanning at least 3 weeks, with
+  neither of the last 2 rated hard. Unlocks are sticky. A lift's first session
+  after unlocking shows its form reminder (how-to) up front.
+- **One weight per exercise,** logged with reps per set. Each entry stores its
+  unit; maths runs in the entry's unit and converts for display, rounding to
+  the lift's increment in that unit. lb by default, kg/lb in settings.
+- **Double progression.** Every working set at the top of the range and not
+  rated hard → add the increment and aim for the bottom of the range.
+  Otherwise keep the weight and aim for +1 rep on the weakest set. Assisted
+  lifts run in reverse (less assistance is progress); bodyweight lifts with no
+  load hold at the top of the range until the line moves on. **Stall:** 3
+  sessions at one weight without a rep gain, or 2 in a row with a set below
+  the bottom of the range → suggest −10%, rounded to the increment. The
+  suggestion never overrides what the user enters.
+- **Stamina finisher:** intervals on the first owned of the day's preferred
+  machines (rower, bike, sled). Starts at 6 rounds of 20 s on / 60 s off; each
+  completed, not-hard session adds a round up to 10, then work rises and rest
+  falls towards 30/30.
+- **Deloads.** Weeks with a gym session since the last deload are counted.
+  From week 6 a deload is suggested if 2+ lifts are stalling or a third of last
+  week's gym entries were rated hard; at week 8 it is always suggested. A
+  taken deload makes that week's gym sessions 2 sets at 80% weight, and those
+  entries neither progress nor stall a lift. A skipped one asks again next
+  week. Only the user's take/skip decisions are stored.
+- **Weekly cap.** At most 5 sessions a week across home and gym, and at least
+  2 rest days. Defaults: 3 gym sessions and 2 home sessions (short skill
+  work); home can share a day with gym. A home and a gym session on one day
+  count as 2 sessions but 1 training day. The app warns when the plan or the
+  week exceeds this; it never blocks a session.
+- **Body weight** is its own `body` tracker section: one entry per Mon–Sun
+  week (a second entry that week replaces the first), shown as a trend graph.
+- **Swappable slots.** A plan slot may name an alternative line and a swap
+  flag; day C's loaded carry swaps for ab-wheel rollouts with one toggle.
+
 ## Commits
 
 One commit per phase, with a message naming the phase and what landed, e.g.
-`Phase 1: skill tree, XP/levels and PWA shell`. Exceptions: Phase 2a is two
-commits (`Phase 2a-engine: …`, then `Phase 2a-UI: …`), and roadmap or doc
+`Phase 1: skill tree, XP/levels and PWA shell`. Exceptions: Phases 2a and 2b
+are two commits each (`Phase 2a-engine: …`, then `Phase 2a-UI: …`), and roadmap or doc
 changes go in their own commit. Commit only when the app works in the browser.
 
 ## Checking work
